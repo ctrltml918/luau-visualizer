@@ -17,7 +17,7 @@ impl Default for SavedSession {
             source: String::new(),
             always_on_top: false,
             auto_analyze: true,
-            code_font_size: 13.5,
+            code_font_size: 12.4,
         }
     }
 }

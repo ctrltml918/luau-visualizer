@@ -16,8 +16,9 @@ use std::time::{Duration, Instant};
 
 use analysis::BackgroundAnalyzer;
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, FontId, Key, Layout, Margin, Pos2, Rect, RichText,
-    ScrollArea, Sense, Stroke, StrokeKind, Vec2, ViewportCommand, WindowLevel,
+    self, Align, Align2, Color32, CursorIcon, FontId, Key, Layout, Margin, Pos2, Rect,
+    RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, ViewportCommand,
+    WindowLevel,
     text::{CCursor, CCursorRange},
 };
 use graph::{
@@ -30,16 +31,24 @@ use model::{
 };
 use persistence::{SavedSession, clear_session, load_session, save_session};
 use project::ProjectIndex;
+#[allow(unused_imports)]
 use ui::{
-    ACCENT, ACCENT_LIGHT, BG, BORDER, BORDER_SOFT, BORDER_STRONG, BtnStyle, CANVAS_BG, CYAN,
-    EDITOR_BG, ERROR, FAINT, Icon, MUTED, PANEL, PANEL_DEEP, ROSE, SUCCESS, SURFACE, TEXT, WALK_BG,
-    WALKTHROUGH, WALKTHROUGH_LIGHT, WARNING, with_alpha,
+    ACCENT_LIGHT, AMBER, AMBER_BG, AMBER_BORDER, AMBER_SOFT, AMBER_TEXT, BG, BLUE, BORDER, BORDER_DARK,
+    BORDER_SOFT, BORDER_STRONG, BtnStyle, CANVAS_BG, CYAN, CYAN_BG, CYAN_BRIGHT, CYAN_DIM,
+    EDITOR_BG, EDITOR_INNER, ERROR, FAINT, GREEN_BG, GREEN_BORDER, HEADER_BG, Icon, LIME, LIME_BG,
+    LIME_BRIGHT, LIME_DEEP, MUTED, PANEL, PANEL_DEEP, PANEL_SOFT, PANEL_TOP, RED, RED_BG,
+    RED_BORDER, RED_BRIGHT, ROSE, SKY, SUCCESS, SURFACE, SURFACE_ACTIVE, SURFACE_HOVER,
+    SURFACE_TOP, TEXT, WALKTHROUGH, WALKTHROUGH_LIGHT, WALK_BG, WARNING, WARNING_SOFT,
+    WARNING_TEXT, with_alpha,
 };
+#[allow(unused_imports)]
 use ui::{
     CardVisual, WorkspaceTab as ViewTab, badge, badge_sized, cubic_point, draw_dot_grid, draw_logo,
-    edge_label_chip, ellipsize, file_row, font_mono, font_semibold, highlight_luau, icon_button,
-    legend_item, paint_arrow_head, paint_card_node, paint_curve, paint_dashed_curve, paint_icon,
-    pill_button, segmented_tabs, spinner, status_dot, switch_chip, toolbar_sep,
+    edge_label_chip, ellipsize, file_row, font_bold, font_display, font_mono, font_regular,
+    font_semibold, highlight_luau, icon_button, legend_item, mix, paint_arrow_head, paint_card_node,
+    paint_chip, paint_corner_brackets, paint_curve, paint_dashed_curve, paint_icon, paint_panel_box,
+    paint_surface_box, paint_text_tracked, pill_button, segmented_tabs, spinner, status_dot,
+    switch_chip, toolbar_sep,
 };
 use walkthrough::WalkthroughState;
 
@@ -166,6 +175,9 @@ struct AnalyzerApp {
     auto_analyze: bool,
     code_font_size: f32,
     status: String,
+    settings_open: bool,
+    settings_just_toggled: bool,
+    gear_rect: Rect,
 }
 
 impl Default for AnalyzerApp {
@@ -190,7 +202,7 @@ impl Default for AnalyzerApp {
                 STARTER_SOURCE.to_owned(),
                 false,
                 true,
-                13.0,
+                12.4,
                 "Analyzing starter snippet…".to_owned(),
             ),
         };
@@ -242,6 +254,9 @@ impl Default for AnalyzerApp {
             auto_analyze,
             code_font_size,
             status,
+            settings_open: false,
+            settings_just_toggled: false,
+            gear_rect: Rect::NOTHING,
         }
     }
 }
@@ -562,7 +577,6 @@ impl eframe::App for AnalyzerApp {
         self.draw_header(ctx);
         self.draw_action_bar(ctx);
         self.draw_diagnostics_drawer(ctx);
-        self.draw_walkthrough_bar(ctx);
 
         if self.show_project_tree {
             self.draw_project_tree(ctx, is_wide);
@@ -571,37 +585,32 @@ impl eframe::App for AnalyzerApp {
         if is_wide {
             egui::SidePanel::left("source_side_panel")
                 .resizable(true)
-                .default_width((screen_w * 0.43).clamp(360.0, 620.0))
-                .max_width((screen_w - 300.0).max(320.0))
+                .default_width((screen_w * 0.425).clamp(380.0, 660.0))
+                .max_width((screen_w - 360.0).max(320.0))
                 .min_width(300.0)
-                .frame(egui::Frame::new().fill(BG).inner_margin(Margin {
-                    left: 12,
-                    right: 6,
-                    top: 10,
-                    bottom: 10,
-                }))
+                .frame(
+                    egui::Frame::new().fill(BG).inner_margin(Margin {
+                        left: 18,
+                        right: 6,
+                        top: 0,
+                        bottom: 12,
+                    }),
+                )
                 .show(ctx, |ui| {
+                    let full = ui.available_rect_before_wrap();
+                    ui.expand_to_include_rect(full);
                     self.draw_source_pane(ui);
                 });
 
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(BG).inner_margin(Margin {
                     left: 6,
-                    right: 12,
-                    top: 10,
-                    bottom: 10,
+                    right: 18,
+                    top: 0,
+                    bottom: 12,
                 }))
                 .show(ctx, |ui| {
-                    segmented_tabs(
-                        ui,
-                        &mut self.wide_right_tab,
-                        &[(ViewTab::Flow, "Flow"), (ViewTab::Map, "Map")],
-                    );
-                    ui.add_space(8.0);
-                    match self.wide_right_tab {
-                        ViewTab::Map => self.draw_map_pane(ui),
-                        _ => self.draw_flow_pane(ui),
-                    }
+                    self.draw_workspace_panel(ui, true);
                 });
         } else {
             egui::CentralPanel::default()
@@ -624,269 +633,530 @@ impl eframe::App for AnalyzerApp {
                     ui.add_space(8.0);
                     match self.active_tab {
                         ViewTab::Code => self.draw_source_pane(ui),
-                        ViewTab::Flow => self.draw_flow_pane(ui),
-                        ViewTab::Map => self.draw_map_pane(ui),
+                        ViewTab::Flow | ViewTab::Map => self.draw_workspace_panel(ui, false),
                     }
                 });
         }
+
+        self.draw_settings_menu(ctx);
     }
 }
 
 impl AnalyzerApp {
-    fn status_color(&self) -> (Color32, bool) {
-        if self.analyzing || self.pending_analyze_at.is_some() {
-            return (ACCENT_LIGHT, true);
-        }
-        match &self.result {
-            Some(r) if r.error_count() > 0 => (ERROR, false),
-            Some(r) if r.warning_count() > 0 => (WARNING, false),
-            Some(_) => (SUCCESS, false),
-            None => (FAINT, false),
+    fn draw_header(&mut self, ctx: &egui::Context) {
+        let compact = ctx.screen_rect().width() < 720.0;
+        let mut gear_clicked = false;
+        let mut gear_rect = Rect::NOTHING;
+
+        egui::TopBottomPanel::top("app_header")
+            .exact_height(70.0)
+            .frame(egui::Frame::new().fill(HEADER_BG).inner_margin(Margin::ZERO))
+            .show(ctx, |ui| {
+                let full = ui.max_rect();
+                let painter = ui.painter().clone();
+
+                // Fine diagonal hatch texture across the header strip.
+                let hatch = Stroke::new(1.0_f32, with_alpha(Color32::WHITE, 3));
+                let step = 7.0_f32;
+                let mut x = full.left() - full.height();
+                while x < full.right() {
+                    painter.line_segment(
+                        [
+                            Pos2::new(x, full.bottom()),
+                            Pos2::new(x + full.height(), full.top()),
+                        ],
+                        hatch,
+                    );
+                    x += step;
+                }
+                // Slight vignette at the very top.
+                painter.rect_filled(
+                    Rect::from_min_max(full.left_top(), Pos2::new(full.right(), full.top() + 16.0)),
+                    0.0,
+                    Color32::from_black_alpha(36),
+                );
+                painter.hline(
+                    full.x_range(),
+                    full.bottom() - 0.5,
+                    Stroke::new(1.0_f32, Color32::from_rgb(38, 38, 37)),
+                );
+
+                let content = full.shrink2(Vec2::new(18.0, 0.0));
+                let row_h = 34.0_f32;
+                let row = Rect::from_min_size(
+                    Pos2::new(content.left(), full.center().y - row_h * 0.5),
+                    Vec2::new(content.width(), row_h),
+                );
+                let logo_rect = Rect::from_min_size(row.min, Vec2::splat(34.0));
+                draw_logo(&painter, logo_rect);
+
+                let title_x = logo_rect.right() + 13.0;
+                if compact {
+                    paint_text_tracked(
+                        &painter,
+                        Pos2::new(title_x, row.center().y + 0.5),
+                        Align2::LEFT_CENTER,
+                        "LUAU VISUAL ANALYZER",
+                        font_display(20.0),
+                        Color32::from_rgb(244, 244, 241),
+                        0.4,
+                    );
+                } else {
+                    paint_text_tracked(
+                        &painter,
+                        Pos2::new(title_x, row.center().y + 1.0),
+                        Align2::LEFT_CENTER,
+                        "LUAU VISUAL ANALYZER",
+                        font_display(26.5),
+                        Color32::from_rgb(244, 244, 241),
+                        0.45,
+                    );
+                }
+
+                // Gear button at the far right.
+                let gear_size = 34.0_f32;
+                let gear = Rect::from_min_size(
+                    Pos2::new(row.right() - gear_size, row.top()),
+                    Vec2::splat(gear_size),
+                );
+                let gear_resp = ui.interact(gear, ui.id().with("settings_gear"), Sense::click());
+                let hovered = gear_resp.hovered();
+                let pressed = gear_resp.is_pointer_button_down_on();
+                let (top, bottom, border) = if self.settings_open || pressed {
+                    (
+                        Color32::from_rgb(44, 44, 42),
+                        Color32::from_rgb(32, 32, 31),
+                        Color32::from_rgb(14, 14, 14),
+                    )
+                } else if hovered {
+                    (
+                        Color32::from_rgb(66, 66, 63),
+                        Color32::from_rgb(44, 44, 42),
+                        Color32::from_rgb(16, 16, 15),
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(56, 56, 54),
+                        Color32::from_rgb(35, 35, 34),
+                        Color32::from_rgb(12, 12, 12),
+                    )
+                };
+                paint_surface_box(
+                    &painter,
+                    gear,
+                    6.0,
+                    top,
+                    bottom,
+                    border,
+                    Some(ui::button_shadow()),
+                );
+                paint_icon(
+                    &painter,
+                    Icon::Gear,
+                    gear.center(),
+                    if self.settings_open {
+                        LIME
+                    } else {
+                        Color32::from_rgb(184, 184, 178)
+                    },
+                    17.0,
+                );
+                if gear_resp
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text("Settings")
+                    .clicked()
+                {
+                    gear_clicked = true;
+                }
+                gear_rect = gear;
+            });
+
+        self.gear_rect = gear_rect;
+        if gear_clicked {
+            self.settings_open = !self.settings_open;
+            self.settings_just_toggled = true;
         }
     }
 
-    fn draw_header(&mut self, ctx: &egui::Context) {
-        let compact = ctx.screen_rect().width() < 720.0;
-        let (status_col, busy) = self.status_color();
+    fn draw_settings_menu(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            self.settings_just_toggled = false;
+            return;
+        }
 
-        egui::TopBottomPanel::top("app_header")
-            .exact_height(54.0)
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(Margin {
-                left: 14,
-                right: 14,
-                top: 0,
-                bottom: 0,
-            }))
+        let lines = self.source.split('\n').count().max(1);
+        let (stmts, fns) = match &self.result {
+            Some(r) => (r.statement_count, r.functions.len().saturating_sub(1)),
+            None => (0, 0),
+        };
+        let menu_w = 316.0_f32;
+        let pos = Pos2::new(
+            (self.gear_rect.right() - menu_w).max(10.0),
+            self.gear_rect.bottom() + 17.0,
+        );
+        let typecheck_found = self.luau_analyze_bin.is_some();
+        let external_count = self.external_diagnostics.len();
+
+        let area = egui::Area::new(egui::Id::new("settings_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
             .show(ctx, |ui| {
-                let full = ui.max_rect();
-                ui.painter().hline(
-                    full.x_range(),
-                    full.bottom() - 0.5,
-                    Stroke::new(1.0_f32, BORDER_SOFT),
-                );
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(26, 26, 25))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(68, 68, 64)))
+                    .corner_radius(10.0)
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 10],
+                        blur: 26,
+                        spread: 0,
+                        color: Color32::from_black_alpha(180),
+                    })
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(menu_w - 28.0);
+                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
 
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 7.0;
-                    let (logo_rect, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
-                    draw_logo(ui.painter(), logo_rect);
-                    ui.add_space(2.0);
-                    ui.label(RichText::new("Luau").font(font_semibold(16.5)).color(TEXT));
-                    if !compact {
-                        ui.label(
-                            RichText::new("Visual Analyzer")
-                                .font(FontId::proportional(14.5))
-                                .color(MUTED),
-                        );
-                        ui.add_space(4.0);
-                        badge(
-                            ui,
-                            "STATIC ANALYSIS",
-                            ACCENT_LIGHT,
-                            with_alpha(ACCENT, 24),
-                            Some(with_alpha(ACCENT, 70)),
-                        );
-                    }
+                        ui.label(RichText::new("SETTINGS").font(font_display(17.0)).color(TEXT));
+                        ui.add(egui::Separator::default().spacing(1.0));
 
-                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-
-                        let pin_style = if self.always_on_top {
-                            BtnStyle::AccentSoft
-                        } else {
-                            BtnStyle::Secondary
+                        let section = |ui: &mut egui::Ui, text: &str| {
+                            ui.add_space(1.0);
+                            ui.label(
+                                RichText::new(text)
+                                    .font(font_semibold(9.4))
+                                    .color(FAINT),
+                            );
                         };
-                        let pin_resp = if compact {
-                            icon_button(ui, Icon::Pin, pin_style, 28.0)
-                        } else {
-                            pill_button(
+
+                        section(ui, "SESSION");
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if pill_button(ui, "Save session", None, BtnStyle::Secondary, 30.0)
+                                .on_hover_text("Store the current source and preferences locally")
+                                .clicked()
+                            {
+                                self.save_local_session();
+                            }
+                            if pill_button(ui, "Clear saved", None, BtnStyle::Ghost, 30.0)
+                                .on_hover_text("Forget the saved local session")
+                                .clicked()
+                            {
+                                self.clear_local_session();
+                            }
+                        });
+
+                        section(ui, "TYPECHECK");
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if pill_button(
                                 ui,
-                                if self.always_on_top { "Pinned" } else { "Pin" },
-                                Some(Icon::Pin),
-                                pin_style,
-                                28.0,
+                                "Run typecheck",
+                                Some(Icon::Check),
+                                BtnStyle::Secondary,
+                                30.0,
                             )
-                        };
-                        if pin_resp
-                            .on_hover_text("Keep window above Roblox Studio")
+                            .on_hover_text("Run the official luau-analyze type and lint check")
                             .clicked()
-                        {
-                            self.always_on_top = !self.always_on_top;
-                            let level = if self.always_on_top {
-                                WindowLevel::AlwaysOnTop
+                            {
+                                self.run_external_typecheck();
+                            }
+                            if external_count > 0 {
+                                badge(
+                                    ui,
+                                    &format!("+{external_count}"),
+                                    CYAN_BRIGHT,
+                                    with_alpha(CYAN, 30),
+                                    Some(with_alpha(CYAN, 90)),
+                                );
+                            }
+                        });
+                        ui.label(
+                            RichText::new(if typecheck_found {
+                                "luau-analyze CLI detected on PATH"
                             } else {
-                                WindowLevel::Normal
-                            };
-                            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
-                        }
-
-                        let max_chars = if compact { 32 } else { 58 };
-                        let status_text = ellipsize(&self.status, max_chars);
-                        egui::Frame::new()
-                            .fill(BG)
-                            .stroke(Stroke::new(1.0_f32, BORDER_SOFT))
-                            .corner_radius(20.0)
-                            .inner_margin(Margin {
-                                left: 10,
-                                right: 12,
-                                top: 5,
-                                bottom: 5,
+                                "luau-analyze CLI not found on PATH (optional)"
                             })
-                            .show(ui, |ui| {
-                                ui.with_layout(Layout::left_to_right(egui::Align::Center), |ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    if busy {
-                                        spinner(ui, ACCENT_LIGHT, 13.0);
-                                    } else {
-                                        status_dot(ui, status_col, 13.0);
-                                    }
-                                    ui.label(
-                                        RichText::new(status_text)
-                                            .font(FontId::proportional(11.5))
-                                            .color(if busy { ACCENT_LIGHT } else { TEXT }),
-                                    );
-                                });
+                            .font(font_regular(10.5))
+                            .color(FAINT),
+                        );
+
+                        section(ui, "PROJECT");
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if pill_button(
+                                ui,
+                                "Open folder…",
+                                Some(Icon::Folder),
+                                BtnStyle::Secondary,
+                                30.0,
+                            )
+                            .on_hover_text("Open a project folder for require resolution")
+                            .clicked()
+                            {
+                                self.open_project_folder();
+                            }
+                            if self.project.is_some()
+                                && switch_chip(ui, "Explorer", self.show_project_tree, 30.0)
+                                    .on_hover_text("Toggle the project file explorer")
+                                    .clicked()
+                            {
+                                self.show_project_tree = !self.show_project_tree;
+                            }
+                        });
+
+                        section(ui, "WINDOW & EDITOR");
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if switch_chip(ui, "Always on top", self.always_on_top, 30.0)
+                                .on_hover_text("Keep this window above Roblox Studio")
+                                .clicked()
+                            {
+                                self.always_on_top = !self.always_on_top;
+                                let level = if self.always_on_top {
+                                    WindowLevel::AlwaysOnTop
+                                } else {
+                                    WindowLevel::Normal
+                                };
+                                ui.ctx().send_viewport_cmd(ViewportCommand::WindowLevel(level));
+                            }
+                            if switch_chip(ui, "Auto", self.auto_analyze, 30.0)
+                                .on_hover_text("Re-analyze automatically while typing")
+                                .clicked()
+                            {
+                                self.auto_analyze = !self.auto_analyze;
+                            }
+                        });
+
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(
+                                RichText::new("Code font size")
+                                    .font(font_regular(11.5))
+                                    .color(MUTED),
+                            );
+                            ui.scope(|ui| {
+                                let v = &mut ui.style_mut().visuals.widgets;
+                                for w in [
+                                    &mut v.inactive,
+                                    &mut v.hovered,
+                                    &mut v.active,
+                                ] {
+                                    w.bg_fill = Color32::from_rgb(58, 58, 55);
+                                    w.bg_stroke = Stroke::NONE;
+                                }
+                                v.inactive.fg_stroke.color = Color32::from_rgb(190, 190, 184);
+                                v.hovered.fg_stroke.color = LIME;
+                                v.active.fg_stroke.color = LIME;
+                                ui.spacing_mut().slider_width = 112.0;
+                                ui.add(
+                                    egui::Slider::new(
+                                        &mut self.code_font_size,
+                                        11.0..=20.0,
+                                    )
+                                    .show_value(true)
+                                    .fixed_decimals(0),
+                                );
                             });
+                        });
+
+                        ui.add(egui::Separator::default().spacing(1.0));
+                        ui.label(
+                            RichText::new(format!(
+                                "{lines} lines  ·  {fns} functions  ·  {stmts} statements"
+                            ))
+                            .font(font_regular(11.0))
+                            .color(MUTED),
+                        );
+                        ui.label(
+                            RichText::new("Ctrl+Enter analyze  ·  F fit graph  ·  Esc clear selection")
+                                .font(font_regular(10.0))
+                                .color(FAINT),
+                        );
                     });
-                });
             });
+
+        if !self.settings_just_toggled {
+            let menu_rect = area.response.rect;
+            let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+            let clicked_outside = ctx.input(|i| {
+                i.pointer.any_click()
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|p| !menu_rect.contains(p) && !self.gear_rect.contains(p))
+            });
+            if escape || clicked_outside {
+                self.settings_open = false;
+            }
+        }
+        self.settings_just_toggled = false;
+    }
+
+    fn draw_status_pill(&mut self, ui: &mut Ui) {
+        let busy = self.analyzing || self.pending_analyze_at.is_some();
+        let (text, fg, bg, border) = if busy {
+            (
+                "Analyzing…".to_owned(),
+                AMBER_TEXT,
+                Color32::from_rgb(42, 35, 22),
+                Color32::from_rgb(96, 78, 44),
+            )
+        } else {
+            match &self.result {
+                Some(r) if r.error_count() > 0 => {
+                    let e = r.error_count();
+                    let w = r.warning_count();
+                    let mut parts = vec![format!("{e} error{}", if e == 1 { "" } else { "s" })];
+                    if w > 0 {
+                        parts.push(format!("{w} warning{}", if w == 1 { "" } else { "s" }));
+                    }
+                    (
+                        parts.join(" · "),
+                        Color32::from_rgb(255, 166, 160),
+                        RED_BG,
+                        RED_BORDER,
+                    )
+                }
+                Some(r) if r.warning_count() > 0 => {
+                    let w = r.warning_count();
+                    (
+                        format!("Parsed OK · {w} warning{}", if w == 1 { "" } else { "s" }),
+                        Color32::from_rgb(233, 184, 98),
+                        Color32::from_rgb(54, 41, 24),
+                        Color32::from_rgb(112, 86, 42),
+                    )
+                }
+                Some(_) => (
+                    "Parsed OK · clean".to_owned(),
+                    Color32::from_rgb(150, 222, 184),
+                    GREEN_BG,
+                    GREEN_BORDER,
+                ),
+                None => (
+                    "Awaiting analysis".to_owned(),
+                    MUTED,
+                    Color32::from_rgb(34, 34, 33),
+                    BORDER,
+                ),
+            }
+        };
+
+        let font = font_semibold(12.3);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.clone(), font.clone(), Color32::WHITE);
+        let pad_l = if busy { 13.0 } else { 13.0 };
+        let width = pad_l + galley.size().x + 13.0;
+        let h = 29.0_f32;
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(rect, 6.5, bg);
+        p.rect_stroke(
+            rect,
+            6.5,
+            Stroke::new(1.0_f32, border),
+            StrokeKind::Inside,
+        );
+        p.line_segment(
+            [
+                Pos2::new(rect.left() + 6.0, rect.top() + 1.3),
+                Pos2::new(rect.right() - 6.0, rect.top() + 1.3),
+            ],
+            Stroke::new(1.0_f32, with_alpha(Color32::WHITE, 13)),
+        );
+        if busy {
+            let c = Pos2::new(rect.left() + pad_l + 4.0, rect.center().y);
+            let time = ui.ctx().input(|i| i.time) as f32;
+            let start = time * 5.0;
+            let mut prev: Option<Pos2> = None;
+            for step in 0..=12 {
+                let t = start + step as f32 / 12.0 * std::f32::consts::TAU * 0.75;
+                let pt = c + Vec2::new(t.cos(), t.sin()) * 4.0;
+                if let Some(pr) = prev {
+                    p.line_segment([pr, pt], Stroke::new(1.5_f32, fg));
+                }
+                prev = Some(pt);
+            }
+            p.text(
+                Pos2::new(rect.left() + pad_l + 13.0, rect.center().y + 0.3),
+                Align2::LEFT_CENTER,
+                &text,
+                font,
+                fg,
+            );
+        } else {
+            p.text(
+                Pos2::new(rect.left() + pad_l, rect.center().y + 0.3),
+                Align2::LEFT_CENTER,
+                &text,
+                font,
+                fg,
+            );
+        }
+        let tip = self.status.clone();
+        response.on_hover_text(tip);
     }
 
     fn draw_action_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("action_bar")
-            .frame(egui::Frame::new().fill(PANEL_DEEP).inner_margin(Margin {
-                left: 12,
-                right: 12,
-                top: 8,
-                bottom: 8,
+            .frame(egui::Frame::new().fill(BG).inner_margin(Margin {
+                left: 18,
+                right: 18,
+                top: 15,
+                bottom: 12,
             }))
             .show(ctx, |ui| {
-                let full = ui.max_rect();
-                ui.painter().hline(
-                    full.x_range(),
-                    full.bottom() - 0.5,
-                    Stroke::new(1.0_f32, BORDER_SOFT),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(31, 31, 30))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(58, 58, 55)))
+                    .corner_radius(8.0)
+                    .shadow(ui::panel_shadow())
+                    .inner_margin(Margin {
+                        left: 16,
+                        right: 16,
+                        top: 11,
+                        bottom: 11,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(9.0, 8.0);
+                            let h = 34.0_f32;
 
-                    if pill_button(ui, "Paste", Some(Icon::Clipboard), BtnStyle::Primary, 30.0)
-                        .on_hover_text("Paste Luau source from the clipboard")
-                        .clicked()
-                    {
-                        self.paste();
-                    }
-                    if pill_button(ui, "Open", Some(Icon::File), BtnStyle::Secondary, 30.0)
-                        .on_hover_text("Open a .luau or .lua file")
-                        .clicked()
-                    {
-                        self.open_file();
-                    }
-                    if pill_button(ui, "Folder", Some(Icon::Folder), BtnStyle::Secondary, 30.0)
-                        .on_hover_text("Open a project folder for require resolution")
-                        .clicked()
-                    {
-                        self.open_project_folder();
-                    }
-                    if self.project.is_some() {
-                        let style = if self.show_project_tree {
-                            BtnStyle::AccentSoft
-                        } else {
-                            BtnStyle::Secondary
-                        };
-                        if pill_button(ui, "Files", None, style, 30.0)
-                            .on_hover_text("Toggle the project explorer")
-                            .clicked()
-                        {
-                            self.show_project_tree = !self.show_project_tree;
-                        }
-                    }
-                    if icon_button(ui, Icon::Trash, BtnStyle::Danger, 30.0)
-                        .on_hover_text("Clear editor")
-                        .clicked()
-                    {
-                        self.clear();
-                    }
-
-                    toolbar_sep(ui);
-
-                    if pill_button(ui, "Analyze", Some(Icon::Play), BtnStyle::AccentSoft, 30.0)
-                        .on_hover_text("Analyze now (Ctrl+Enter)")
-                        .clicked()
-                    {
-                        self.schedule_analyze(true);
-                    }
-                    let typecheck_tip = if self.luau_analyze_bin.is_some() {
-                        "Run the official luau-analyze type and lint check"
-                    } else {
-                        "luau-analyze CLI not found on PATH (optional)"
-                    };
-                    if pill_button(ui, "Types", Some(Icon::Check), BtnStyle::Secondary, 30.0)
-                        .on_hover_text(typecheck_tip)
-                        .clicked()
-                    {
-                        self.run_external_typecheck();
-                    }
-                    if switch_chip(ui, "Auto", self.auto_analyze, 30.0)
-                        .on_hover_text("Re-analyze automatically while typing")
-                        .clicked()
-                    {
-                        self.auto_analyze = !self.auto_analyze;
-                    }
-
-                    toolbar_sep(ui);
-
-                    ui.scope(|ui| {
-                        ui.style_mut().spacing.button_padding = Vec2::new(10.0, 6.0);
-                        ui.menu_button(
-                            RichText::new("Session")
-                                .font(font_semibold(11.8))
-                                .color(MUTED),
-                            |ui| {
-                                ui.set_min_width(215.0);
-                                ui.label(
-                                    RichText::new("SESSION")
-                                        .font(font_semibold(9.5))
-                                        .color(FAINT),
-                                );
-                                if ui.button("Save session locally").clicked() {
-                                    self.save_local_session();
-                                    ui.close_menu();
-                                }
-                                if ui.button("Clear saved session").clicked() {
-                                    self.clear_local_session();
-                                    ui.close_menu();
-                                }
-                                ui.separator();
-                                ui.label(
-                                    RichText::new("Code font size")
-                                        .font(FontId::proportional(11.5))
-                                        .color(MUTED),
-                                );
-                                ui.add(
-                                    egui::Slider::new(&mut self.code_font_size, 11.0..=20.0)
-                                        .show_value(true),
-                                );
-                            },
-                        );
-                    });
-
-                    let lines = self.source.split('\n').count().max(1);
-                    let (stmts, fns) = match &self.result {
-                        Some(r) => (r.statement_count, r.functions.len().saturating_sub(1)),
-                        None => (0, 0),
-                    };
-                    if ui.available_width() > 190.0 {
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{lines} lines   ·   {fns} functions   ·   {stmts} statements"
-                                ))
-                                .font(FontId::proportional(11.0))
-                                .color(MUTED),
-                            );
+                            if pill_button(ui, "Paste", Some(Icon::Clipboard), BtnStyle::Primary, h)
+                                .on_hover_text("Paste Luau source from the clipboard")
+                                .clicked()
+                            {
+                                self.paste();
+                            }
+                            if pill_button(ui, "Open", Some(Icon::File), BtnStyle::Secondary, h)
+                                .on_hover_text("Open a .luau or .lua file")
+                                .clicked()
+                            {
+                                self.open_file();
+                            }
+                            if pill_button(ui, "Folder", Some(Icon::Folder), BtnStyle::Secondary, h)
+                                .on_hover_text("Open a project folder for require resolution")
+                                .clicked()
+                            {
+                                self.open_project_folder();
+                            }
+                            ui.add_space(2.0);
+                            if pill_button(ui, "Analyze", Some(Icon::Key), BtnStyle::Lime, h)
+                                .on_hover_text("Analyze now (Ctrl+Enter)")
+                                .clicked()
+                            {
+                                self.schedule_analyze(true);
+                            }
+                            if switch_chip(ui, "Auto", self.auto_analyze, h)
+                                .on_hover_text("Re-analyze automatically while typing")
+                                .clicked()
+                            {
+                                self.auto_analyze = !self.auto_analyze;
+                            }
+                            ui.add_space(4.0);
+                            self.draw_status_pill(ui);
                         });
-                    }
-                });
+                    });
             });
     }
 
@@ -992,130 +1262,281 @@ impl AnalyzerApp {
     }
 
     fn draw_source_pane(&mut self, ui: &mut egui::Ui) {
-        let avail = ui.available_size();
-        if avail.x < 40.0 || avail.y < 60.0 {
+        let avail = ui.available_rect_before_wrap();
+        if avail.width() < 80.0 || avail.height() < 140.0 {
             return;
         }
-        // A 1px frame stroke adds 2px to the frame's outer size; compensate so the
-        // resizable side panel does not grow a little every repaint.
-        let inner = Vec2::new((avail.x - 2.0).max(20.0), (avail.y - 2.0).max(20.0));
+        let overhang = 16.0_f32;
+        let panel = Rect::from_min_max(
+            Pos2::new(avail.left(), avail.top() + overhang),
+            avail.right_bottom(),
+        );
+        if panel.height() < 90.0 {
+            return;
+        }
+        let painter = ui.painter().clone();
 
-        egui::Frame::new()
-            .fill(EDITOR_BG)
-            .stroke(Stroke::new(1.0_f32, BORDER))
-            .corner_radius(14.0)
-            .inner_margin(Margin::ZERO)
-            .show(ui, |ui| {
-                ui.set_min_size(inner);
-                ui.set_max_width(inner.x);
+        // ---- Panel body ----
+        paint_surface_box(
+            &painter,
+            panel,
+            10.0,
+            Color32::from_rgb(31, 31, 30),
+            Color32::from_rgb(25, 25, 24),
+            Color32::from_rgb(52, 52, 49),
+            Some(ui::panel_shadow()),
+        );
 
-                // File header strip
-                ui.add_space(11.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(13.0);
-                    ui.spacing_mut().item_spacing.x = 7.0;
-                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-                    paint_icon(ui.painter(), Icon::Code, ir.center(), ACCENT_LIGHT, 14.0);
+        // ---- Overhanging file tab ----
+        let file_name = self
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .map(|s| s.to_owned())
+            .unwrap_or_else(|| "scratch.luau".to_owned());
+        let display_name = ellipsize(&file_name.to_uppercase(), 24);
+        let tab_font = font_display(16.5);
+        let tab_text_w = painter
+            .layout_no_wrap(display_name.clone(), tab_font.clone(), Color32::WHITE)
+            .size()
+            .x;
+        let tab_h = 34.0_f32;
+        let tab_left = panel.left() + 3.0;
+        let tab_top = panel.top() - overhang;
+        let tab_right = (tab_left + 15.0 + 14.0 + 8.0 + tab_text_w + 24.0)
+            .min(panel.left() + panel.width() * 0.62);
+        let tab = Rect::from_min_max(
+            Pos2::new(tab_left, tab_top),
+            Pos2::new(tab_right, tab_top + tab_h),
+        );
+        let slant = 18.0_f32;
+        let tl = tab.left();
+        let tr = tab.right();
+        let tt = tab.top();
+        let tb = tab.bottom();
+        let tab_poly = vec![
+            Pos2::new(tl, tb),
+            Pos2::new(tl, tt + 5.0),
+            Pos2::new(tl + 1.5, tt + 2.0),
+            Pos2::new(tl + 4.5, tt),
+            Pos2::new(tr - slant, tt),
+            Pos2::new(tr - slant + 2.0, tt + 1.2),
+            Pos2::new(tr, tb),
+        ];
+        // soft drop shadow under the tab
+        painter.add(
+            egui::epaint::Shadow {
+                offset: [0, 3],
+                blur: 8,
+                spread: 0,
+                color: Color32::from_black_alpha(130),
+            }
+            .as_shape(tab.shrink2(Vec2::new(2.0, 0.0)), 3.0),
+        );
+        painter.add(egui::Shape::convex_polygon(
+            tab_poly.clone(),
+            Color32::from_rgb(38, 38, 36),
+            Stroke::NONE,
+        ));
+        // lower gradient half
+        let mid_y = tt + tab_h * 0.48;
+        let lower = vec![
+            Pos2::new(tl, tb),
+            Pos2::new(tl, mid_y),
+            Pos2::new(tr - slant * 0.52, mid_y),
+            Pos2::new(tr, tb),
+        ];
+        painter.add(egui::Shape::convex_polygon(
+            lower,
+            Color32::from_rgb(21, 21, 20),
+            Stroke::NONE,
+        ));
+        // outline
+        painter.add(egui::Shape::closed_line(
+            tab_poly,
+            Stroke::new(1.0_f32, Color32::from_rgb(9, 9, 9)),
+        ));
+        // top gloss
+        painter.line_segment(
+            [
+                Pos2::new(tl + 5.0, tt + 1.3),
+                Pos2::new(tr - slant - 1.0, tt + 1.3),
+            ],
+            Stroke::new(1.0_f32, with_alpha(Color32::WHITE, 34)),
+        );
+        // torn-tape decoration near the slanted edge
+        let tape_shift = (tab_text_w - 36.0).clamp(0.0, 140.0);
+        let tape_x = tab.left() + 44.0 + tape_shift;
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                Pos2::new(tape_x, tt + 5.5),
+                Pos2::new(tape_x + 15.0, tt + 5.5),
+                Pos2::new(tape_x + 26.0, tt + 12.5),
+                Pos2::new(tape_x + 11.0, tt + 12.5),
+            ],
+            Color32::from_rgb(62, 62, 58),
+            Stroke::NONE,
+        ));
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                Pos2::new(tape_x + 6.0, tt + 8.5),
+                Pos2::new(tape_x + 20.0, tt + 8.5),
+                Pos2::new(tape_x + 27.0, tt + 13.5),
+                Pos2::new(tape_x + 13.0, tt + 13.5),
+            ],
+            Color32::from_rgb(86, 86, 80),
+            Stroke::NONE,
+        ));
+        // cyan code glyph + label
+        paint_icon(
+            &painter,
+            Icon::Code,
+            Pos2::new(tl + 15.0 + 6.0, tt + tab_h * 0.5),
+            Color32::from_rgb(94, 204, 228),
+            14.0,
+        );
+        paint_text_tracked(
+            &painter,
+            Pos2::new(tl + 15.0 + 14.0 + 8.0, tt + tab_h * 0.5 + 0.8),
+            Align2::LEFT_CENTER,
+            &display_name,
+            tab_font,
+            Color32::from_rgb(240, 240, 236),
+            0.55,
+        );
 
-                    let name = self
-                        .path
-                        .as_ref()
-                        .and_then(|p| p.file_name())
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("scratch.luau")
-                        .to_owned();
-                    ui.label(
-                        RichText::new(ellipsize(&name, 28))
-                            .font(font_semibold(13.0))
-                            .color(TEXT),
-                    );
-                    badge(
-                        ui,
-                        "LUAU",
-                        ACCENT_LIGHT,
-                        with_alpha(ACCENT, 24),
-                        Some(with_alpha(ACCENT, 65)),
-                    );
+        // ---- Context chip (Roblox · workspace) ----
+        let globals = self
+            .result
+            .as_ref()
+            .map(|r| r.roblox_globals_used.clone())
+            .unwrap_or_default();
+        let chip_text = if globals.is_empty() {
+            "Standalone Luau".to_owned()
+        } else if globals.len() <= 2 {
+            format!("Roblox · {}", globals.join(", "))
+        } else {
+            format!("Roblox · {} +{}", globals[0], globals.len() - 1)
+        };
+        let chip_font = font_semibold(11.0);
+        let chip_text_w = painter
+            .layout_no_wrap(chip_text.clone(), chip_font.clone(), Color32::WHITE)
+            .size()
+            .x;
+        let chip_w = 12.0 + 8.0 + 6.0 + chip_text_w + 13.0;
+        let chip_h = 24.0_f32;
+        let chip_rect = Rect::from_min_size(
+            Pos2::new(panel.right() - 12.0 - chip_w, panel.top() + 5.0),
+            Vec2::new(chip_w, chip_h),
+        );
+        if chip_rect.left() > tab.right() + 8.0 {
+            painter.rect_filled(chip_rect, chip_h * 0.5, Color32::from_rgb(21, 21, 21));
+            painter.rect_stroke(
+                chip_rect,
+                chip_h * 0.5,
+                Stroke::new(1.0_f32, Color32::from_rgb(47, 47, 45)),
+                StrokeKind::Inside,
+            );
+            let dot = Pos2::new(chip_rect.left() + 12.0 + 4.0, chip_rect.center().y);
+            painter.circle_filled(dot, 7.0, with_alpha(BLUE, 46));
+            painter.circle_filled(dot, 3.3, Color32::from_rgb(126, 208, 246));
+            painter.text(
+                Pos2::new(chip_rect.left() + 12.0 + 8.0 + 6.0, chip_rect.center().y + 0.3),
+                Align2::LEFT_CENTER,
+                &chip_text,
+                chip_font,
+                Color32::from_rgb(164, 164, 160),
+            );
+        }
 
-                    if let Some(path) = &self.path {
-                        if ui.available_width() > 300.0 {
-                            let parent = path
-                                .parent()
-                                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                                .unwrap_or_default();
-                            ui.label(
-                                RichText::new(ellipsize(&parent, 34))
-                                    .font(FontId::proportional(10.8))
-                                    .color(FAINT),
-                            );
-                        }
-                    }
-
-                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_space(13.0);
-                        if let Some(res) = &self.result {
-                            let globals = &res.roblox_globals_used;
-                            if !globals.is_empty() {
-                                let label = if globals.len() <= 2 {
-                                    format!("Roblox · {}", globals.join(", "))
-                                } else {
-                                    format!("Roblox · {} +{}", globals[0], globals.len() - 1)
-                                };
-                                ui.label(
-                                    RichText::new(label)
-                                        .font(FontId::proportional(11.0))
-                                        .color(MUTED),
-                                )
-                                .on_hover_text(format!(
-                                    "Roblox globals detected: {}",
-                                    globals.join(", ")
-                                ));
-                                status_dot(ui, CYAN, 12.0);
-                            } else if ui.available_width() > 150.0 {
-                                ui.label(
-                                    RichText::new("Standalone Luau")
-                                        .font(FontId::proportional(11.0))
-                                        .color(FAINT),
-                                );
-                            }
-                        }
-                    });
-                });
-                ui.add_space(10.0);
-
-                // Divider between header and code
-                let divider_y = ui.cursor().top();
-                ui.painter().hline(
-                    ui.max_rect().x_range(),
-                    divider_y,
-                    Stroke::new(1.0_f32, BORDER_SOFT),
+        // ---- Editor inset ----
+        let editor_rect = Rect::from_min_max(
+            Pos2::new(panel.left() + 14.0, panel.top() + 42.0),
+            Pos2::new(panel.right() - 14.0, panel.bottom() - 14.0),
+        );
+        if editor_rect.height() < 40.0 || editor_rect.width() < 60.0 {
+            return;
+        }
+        painter.rect_filled(editor_rect, 8.0, Color32::from_rgb(18, 18, 18));
+        painter.rect_stroke(
+            editor_rect,
+            8.0,
+            Stroke::new(1.0_f32, Color32::from_rgb(46, 46, 43)),
+            StrokeKind::Inside,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(editor_rect.left() + 8.0, editor_rect.top() + 1.2),
+                Pos2::new(editor_rect.right() - 8.0, editor_rect.top() + 1.2),
+            ],
+            Stroke::new(1.0_f32, with_alpha(Color32::WHITE, 7)),
+        );
+        // Dot-matrix ornament in the top-right corner.
+        for row in 0..4 {
+            for col in 0..6 {
+                let alpha = (104 - col * 10 - row * 7).clamp(20, 100) as u8;
+                let pos = Pos2::new(
+                    editor_rect.right() - 19.0 - col as f32 * 7.0,
+                    editor_rect.top() + 12.0 + row as f32 * 7.0,
                 );
-                ui.add_space(1.0);
+                painter.circle_filled(
+                    pos,
+                    1.15,
+                    with_alpha(Color32::from_rgb(108, 112, 108), alpha),
+                );
+            }
+        }
 
-                let line_count = self.source.split('\n').count().max(1);
-                let gutter_text = (1..=line_count)
-                    .map(|n| format!("{n:>3}"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let font_size = self.code_font_size;
+        // Acid-lime corner brackets on the panel corners.
+        paint_corner_brackets(
+            &painter,
+            panel.shrink(0.5),
+            LIME,
+            15.0,
+            3.6,
+            true,
+            true,
+        );
 
+        // ---- Code editor ----
+        let line_count = self.source.split('\n').count().max(1);
+        let gutter_text = (1..=line_count)
+            .map(|n| format!("{n:>2}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let font_size = self.code_font_size;
+
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(editor_rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        child.set_clip_rect(editor_rect.shrink(1.0));
+        egui::Frame::new()
+            .fill(Color32::TRANSPARENT)
+            .inner_margin(Margin {
+                left: 6,
+                right: 8,
+                top: 8,
+                bottom: 8,
+            })
+            .show(&mut child, |ui| {
                 ScrollArea::both()
                     .id_salt("source_editor_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.add_space(10.0);
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            ui.add_space(11.0);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(gutter_text)
+                                    RichText::new(&gutter_text)
                                         .font(font_mono(font_size))
-                                        .color(FAINT),
+                                        .color(Color32::from_rgb(96, 96, 91)),
                                 )
                                 .selectable(false),
                             );
-                            ui.add_space(14.0);
+                            ui.add_space(7.0);
 
                             let mut layouter = |ui: &egui::Ui, buffer: &str, _wrap_width: f32| {
                                 let job = highlight_luau(buffer, font_size);
@@ -1124,7 +1545,7 @@ impl AnalyzerApp {
                             let mut output = egui::TextEdit::multiline(&mut self.source)
                                 .id(egui::Id::new("luau_source_editor"))
                                 .font(font_mono(font_size))
-                                .text_color(TEXT)
+                                .text_color(Color32::from_rgb(233, 233, 230))
                                 .desired_width(f32::INFINITY)
                                 .desired_rows(line_count.max(1))
                                 .lock_focus(true)
@@ -1167,12 +1588,192 @@ impl AnalyzerApp {
                             }
                             ui.add_space(12.0);
                         });
-                        ui.add_space(10.0);
                     });
             });
     }
 
-    fn draw_flow_pane(&mut self, ui: &mut egui::Ui) {
+    fn draw_workspace_panel(&mut self, ui: &mut egui::Ui, show_tabs: bool) {
+        let panel = ui.available_rect_before_wrap();
+        if panel.width() < 120.0 || panel.height() < 120.0 {
+            return;
+        }
+        let painter = ui.painter().clone();
+        paint_surface_box(
+            &painter,
+            panel,
+            10.0,
+            Color32::from_rgb(32, 32, 31),
+            Color32::from_rgb(25, 25, 24),
+            Color32::from_rgb(52, 52, 49),
+            Some(ui::panel_shadow()),
+        );
+        let header_h = 46.0_f32;
+        let header = Rect::from_min_size(panel.min, Vec2::new(panel.width(), header_h));
+        painter.hline(
+            panel.x_range(),
+            header.bottom() - 0.5,
+            Stroke::new(1.0_f32, Color32::from_rgb(44, 44, 42)),
+        );
+
+        let tab = if show_tabs {
+            self.wide_right_tab
+        } else {
+            self.active_tab
+        };
+        let scope_name = self
+            .result
+            .as_ref()
+            .and_then(|r| {
+                r.functions
+                    .iter()
+                    .find(|f| f.function_id == self.selected_function)
+                    .map(|f| f.name.clone())
+            })
+            .unwrap_or_else(|| "<script>".to_owned())
+            .to_uppercase();
+        let (title, icon) = match tab {
+            ViewTab::Map => (format!("STRUCTURE MAP // {scope_name}"), Icon::Map),
+            _ => (format!("FLOW TOPOLOGY // {scope_name}"), Icon::Flow),
+        };
+        let compact_header = panel.width() < 600.0;
+        let icon_center = Pos2::new(panel.left() + 22.0, header.center().y);
+        paint_icon(
+            &painter,
+            icon,
+            icon_center,
+            Color32::from_rgb(210, 210, 204),
+            16.0,
+        );
+        let title_font = font_display(if compact_header { 15.5 } else { 17.5 });
+        let char_w = title_font.size * 0.56;
+        let title_avail = panel.width() - 56.0;
+        let title_text = ellipsize(&title, ((title_avail.max(70.0)) / char_w) as usize);
+        let title_rect = paint_text_tracked(
+            &painter,
+            Pos2::new(icon_center.x + 17.0, header.center().y + 0.6),
+            Align2::LEFT_CENTER,
+            &title_text,
+            title_font,
+            Color32::from_rgb(244, 244, 240),
+            0.65,
+        );
+
+        if show_tabs {
+            let tab_h = 28.0_f32;
+            let pad = 3.0_f32;
+            let font = font_display(14.0);
+            let measure_tab = |label: &str| -> f32 {
+                let tw = painter
+                    .layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE)
+                    .size()
+                    .x;
+                9.0 + 13.0 + 6.0 + tw + 10.0
+            };
+            let flow_w = measure_tab("FLOW");
+            let map_w = measure_tab("MAP");
+            let container_w = pad * 2.0 + flow_w + 2.0 + map_w;
+            let wanted_left = title_rect.right() + 16.0;
+            let container_left = if wanted_left + container_w <= panel.right() - 12.0 {
+                wanted_left
+            } else {
+                panel.right() - 12.0 - container_w
+            };
+            let container = Rect::from_min_size(
+                Pos2::new(
+                    container_left,
+                    header.center().y - (tab_h + pad * 2.0) * 0.5,
+                ),
+                Vec2::new(container_w, tab_h + pad * 2.0),
+            );
+            painter.rect_filled(container, 7.0, Color32::from_rgb(27, 27, 26));
+            painter.rect_stroke(
+                container,
+                7.0,
+                Stroke::new(1.0_f32, Color32::from_rgb(54, 54, 51)),
+                StrokeKind::Inside,
+            );
+            let flow_rect = Rect::from_min_size(
+                Pos2::new(container.left() + pad, container.top() + pad),
+                Vec2::new(flow_w, tab_h),
+            );
+            let map_rect = Rect::from_min_size(
+                Pos2::new(flow_rect.right() + 2.0, container.top() + pad),
+                Vec2::new(map_w, tab_h),
+            );
+            let mut clicked_tab: Option<ViewTab> = None;
+            for (rect, tab_id, label, tab_icon, selected) in [
+                (flow_rect, ViewTab::Flow, "FLOW", Icon::Flow, tab == ViewTab::Flow),
+                (map_rect, ViewTab::Map, "MAP", Icon::Map, tab == ViewTab::Map),
+            ] {
+                let resp = ui.interact(rect, ui.id().with(("workspace_tab", label)), Sense::click());
+                let hovered = resp.hovered();
+                if selected {
+                    paint_surface_box(
+                        &painter,
+                        rect,
+                        5.0,
+                        Color32::from_rgb(226, 251, 88),
+                        Color32::from_rgb(190, 231, 24),
+                        Color32::from_rgb(112, 140, 12),
+                        Some(egui::epaint::Shadow {
+                            offset: [0, 2],
+                            blur: 5,
+                            spread: 0,
+                            color: Color32::from_black_alpha(110),
+                        }),
+                    );
+                } else if hovered {
+                    painter.rect_filled(rect, 5.0, Color32::from_rgb(46, 46, 44));
+                }
+                let fg = if selected {
+                    Color32::from_rgb(16, 18, 4)
+                } else if hovered {
+                    TEXT
+                } else {
+                    Color32::from_rgb(160, 160, 155)
+                };
+                paint_icon(
+                    &painter,
+                    tab_icon,
+                    Pos2::new(rect.left() + 9.0 + 6.5, rect.center().y),
+                    fg,
+                    13.0,
+                );
+                paint_text_tracked(
+                    &painter,
+                    Pos2::new(rect.left() + 9.0 + 13.0 + 6.0, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    label,
+                    font.clone(),
+                    fg,
+                    0.5,
+                );
+                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    clicked_tab = Some(tab_id);
+                }
+            }
+            if let Some(t) = clicked_tab {
+                self.wide_right_tab = t;
+            }
+        }
+
+        let content_rect = Rect::from_min_max(
+            Pos2::new(panel.left(), header.bottom()),
+            panel.right_bottom(),
+        );
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(content_rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        child.set_clip_rect(content_rect);
+        match tab {
+            ViewTab::Map => self.draw_map_content(&mut child),
+            _ => self.draw_flow_content(&mut child),
+        }
+    }
+
+    fn draw_flow_content(&mut self, ui: &mut egui::Ui) {
         let Some(result) = self.result.clone() else {
             draw_empty_state(
                 ui,
@@ -1193,13 +1794,34 @@ impl AnalyzerApp {
             return;
         }
 
+        let mut area = ui.max_rect();
+        area = Rect::from_min_max(
+            Pos2::new(area.left() + 14.0, area.top() + 10.0),
+            Pos2::new(area.right() - 14.0, area.bottom() - 14.0),
+        );
+        if area.width() < 80.0 || area.height() < 90.0 {
+            return;
+        }
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(area)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        child.set_clip_rect(area);
+        let ui = &mut child;
+
         // Toolbar: function picker + canvas controls
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(
-                RichText::new("FUNCTION")
-                    .font(font_semibold(9.5))
-                    .color(FAINT),
+            ui.spacing_mut().item_spacing.x = 9.0;
+            let (lr, _) = ui.allocate_exact_size(Vec2::new(66.0, 18.0), Sense::hover());
+            paint_text_tracked(
+                ui.painter(),
+                Pos2::new(lr.left(), lr.center().y),
+                Align2::LEFT_CENTER,
+                "FUNCTION:",
+                font_semibold(10.2),
+                Color32::from_rgb(154, 154, 149),
+                1.0,
             );
             let current_name = result
                 .functions
@@ -1210,14 +1832,35 @@ impl AnalyzerApp {
                 .to_owned();
 
             ui.scope(|ui| {
+                let v = &mut ui.style_mut().visuals.widgets;
+                let dark = Color32::from_rgb(24, 24, 23);
+                let edge = Color32::from_rgb(58, 58, 55);
+                for w in [
+                    &mut v.inactive,
+                    &mut v.open,
+                    &mut v.hovered,
+                    &mut v.active,
+                ] {
+                    w.corner_radius = egui::CornerRadius::from(5.0);
+                }
+                v.inactive.bg_fill = dark;
+                v.inactive.weak_bg_fill = dark;
+                v.inactive.bg_stroke = Stroke::new(1.0_f32, edge);
+                v.hovered.bg_fill = Color32::from_rgb(34, 34, 32);
+                v.hovered.weak_bg_fill = Color32::from_rgb(34, 34, 32);
+                v.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(82, 82, 76));
+                v.active.bg_fill = Color32::from_rgb(38, 38, 36);
+                v.active.weak_bg_fill = Color32::from_rgb(38, 38, 36);
+                v.open.bg_fill = Color32::from_rgb(34, 34, 32);
+                v.open.weak_bg_fill = Color32::from_rgb(34, 34, 32);
                 ui.spacing_mut().button_padding = Vec2::new(10.0, 6.0);
                 ui.spacing_mut().interact_size.y = 30.0;
                 egui::ComboBox::from_id_salt("cfg_fn_selector")
-                    .width(200.0)
+                    .width(174.0)
                     .selected_text(
                         RichText::new(current_name)
-                            .font(font_mono(11.8))
-                            .color(TEXT),
+                            .font(font_mono(12.0))
+                            .color(Color32::from_rgb(236, 236, 232)),
                     )
                     .show_ui(ui, |ui| {
                         for f in &result.functions {
@@ -1236,8 +1879,8 @@ impl AnalyzerApp {
                     });
             });
 
-            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 if icon_button(ui, Icon::Fit, BtnStyle::Secondary, 28.0)
                     .on_hover_text("Fit graph to view (F)")
                     .clicked()
@@ -1251,10 +1894,13 @@ impl AnalyzerApp {
                     self.flow_camera.zoom = (self.flow_camera.zoom * 1.18).min(2.6);
                     self.flow_camera.needs_fit = false;
                 }
-                ui.label(
-                    RichText::new(format!("{:.0}%", self.flow_camera.zoom * 100.0))
-                        .font(font_mono(10.5))
-                        .color(FAINT),
+                let (zr, _) = ui.allocate_exact_size(Vec2::new(42.0, 28.0), Sense::hover());
+                ui.painter().text(
+                    zr.center() + Vec2::new(0.0, 0.3),
+                    Align2::CENTER_CENTER,
+                    format!("{:.0}%", self.flow_camera.zoom * 100.0),
+                    font_regular(11.2),
+                    Color32::from_rgb(166, 166, 162),
                 );
                 if icon_button(ui, Icon::Minus, BtnStyle::Secondary, 28.0)
                     .on_hover_text("Zoom out")
@@ -1263,14 +1909,14 @@ impl AnalyzerApp {
                     self.flow_camera.zoom = (self.flow_camera.zoom / 1.18).max(0.25);
                     self.flow_camera.needs_fit = false;
                 }
-                toolbar_sep(ui);
+                ui.add_space(4.0);
 
                 let has_collapsed = self
                     .collapsed_headers
                     .iter()
                     .any(|(fid, _)| *fid == self.selected_function);
                 if has_collapsed {
-                    if pill_button(ui, "Expand all", None, BtnStyle::Ghost, 28.0).clicked() {
+                    if pill_button(ui, "Expand all", None, BtnStyle::Ghost, 26.0).clicked() {
                         self.collapsed_headers
                             .retain(|(fid, _)| *fid != self.selected_function);
                         self.cfg_layout_fn = None;
@@ -1281,7 +1927,7 @@ impl AnalyzerApp {
                     .find(|f| f.function_id == self.selected_function)
                 {
                     if cfg.nodes.len() > 8
-                        && pill_button(ui, "Collapse all", None, BtnStyle::Ghost, 28.0)
+                        && pill_button(ui, "Collapse all", None, BtnStyle::Ghost, 26.0)
                             .on_hover_text("Collapse branches and loops")
                             .clicked()
                     {
@@ -1294,7 +1940,7 @@ impl AnalyzerApp {
                 }
             });
         });
-        ui.add_space(8.0);
+        ui.add_space(10.0);
 
         let Some(cfg) = result
             .functions
@@ -1335,14 +1981,19 @@ impl AnalyzerApp {
         }
 
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 14.0, CANVAS_BG);
+        painter.rect_filled(rect, 8.0, Color32::from_rgb(17, 18, 17));
         draw_dot_grid(
             &painter,
             rect.shrink(1.0),
             self.flow_camera.pan,
             self.flow_camera.zoom,
         );
-        painter.rect_stroke(rect, 14.0, Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
+        painter.rect_stroke(
+            rect,
+            8.0,
+            Stroke::new(1.0_f32, Color32::from_rgb(44, 46, 44)),
+            StrokeKind::Inside,
+        );
         let canvas = painter.with_clip_rect(rect.shrink(1.0));
         let center = rect.center();
         let zoom = self.flow_camera.zoom;
@@ -1369,11 +2020,11 @@ impl AnalyzerApp {
                     WALKTHROUGH_LIGHT
                 } else {
                     match edge.kind {
-                        CfgEdgeKind::Next => Color32::from_rgb(64, 84, 112),
-                        CfgEdgeKind::True => SUCCESS,
+                        CfgEdgeKind::Next => Color32::from_rgb(88, 152, 160),
+                        CfgEdgeKind::True => Color32::from_rgb(118, 220, 170),
                         CfgEdgeKind::False => ERROR,
-                        CfgEdgeKind::LoopEnter => ACCENT,
-                        CfgEdgeKind::LoopExit => MUTED,
+                        CfgEdgeKind::LoopEnter => LIME,
+                        CfgEdgeKind::LoopExit => Color32::from_rgb(138, 138, 133),
                         CfgEdgeKind::LoopBack | CfgEdgeKind::Continue => WARNING,
                         CfgEdgeKind::Break => ERROR,
                     }
@@ -1487,12 +2138,10 @@ impl AnalyzerApp {
 
         // Canvas overlays
         if rect.width() > 390.0 {
-            canvas.text(
-                Pos2::new(rect.left() + 16.0, rect.bottom() - 15.0),
-                Align2::LEFT_BOTTOM,
-                "Drag to pan  ·  Scroll to zoom  ·  Click a node to inspect",
-                FontId::proportional(10.2),
-                FAINT,
+            paint_canvas_hint(
+                &canvas,
+                rect,
+                "Drag to pan  ·  Scroll to zoom  ·  Click node to inspect",
             );
         }
         paint_canvas_stat(
@@ -1642,7 +2291,7 @@ impl AnalyzerApp {
         }
     }
 
-    fn draw_map_pane(&mut self, ui: &mut egui::Ui) {
+    fn draw_map_content(&mut self, ui: &mut egui::Ui) {
         let Some(result) = self.result.clone() else {
             draw_empty_state(
                 ui,
@@ -1663,23 +2312,33 @@ impl AnalyzerApp {
         }
         self.ensure_map_layout(&result.map);
 
+        let mut area = ui.max_rect();
+        area = Rect::from_min_max(
+            Pos2::new(area.left() + 14.0, area.top() + 10.0),
+            Pos2::new(area.right() - 14.0, area.bottom() - 14.0),
+        );
+        if area.width() < 80.0 || area.height() < 90.0 {
+            return;
+        }
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(area)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        child.set_clip_rect(area);
+        let ui = &mut child;
+
         let panel_w = ui.available_width();
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(
-                RichText::new("Dependency map")
-                    .font(font_semibold(12.0))
-                    .color(TEXT),
-            );
-            if panel_w > 610.0 {
-                ui.add_space(6.0);
-                legend_item(ui, "Contains", BORDER_STRONG, false);
-                legend_item(ui, "Calls", ACCENT, true);
-                legend_item(ui, "Requires", WARNING, true);
-                legend_item(ui, "Events", WALKTHROUGH, true);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if panel_w > 560.0 {
+                legend_item(ui, "Contains", Color32::from_rgb(98, 106, 106), false);
+                legend_item(ui, "Calls", CYAN, true);
+                legend_item(ui, "Requires", AMBER, true);
+                legend_item(ui, "Events", ROSE, true);
             }
-            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 if icon_button(ui, Icon::Fit, BtnStyle::Secondary, 28.0)
                     .on_hover_text("Fit map to view (F)")
                     .clicked()
@@ -1693,10 +2352,13 @@ impl AnalyzerApp {
                     self.map_camera.zoom = (self.map_camera.zoom * 1.18).min(2.8);
                     self.map_camera.needs_fit = false;
                 }
-                ui.label(
-                    RichText::new(format!("{:.0}%", self.map_camera.zoom * 100.0))
-                        .font(font_mono(10.5))
-                        .color(FAINT),
+                let (zr, _) = ui.allocate_exact_size(Vec2::new(42.0, 28.0), Sense::hover());
+                ui.painter().text(
+                    zr.center() + Vec2::new(0.0, 0.3),
+                    Align2::CENTER_CENTER,
+                    format!("{:.0}%", self.map_camera.zoom * 100.0),
+                    font_regular(11.2),
+                    Color32::from_rgb(166, 166, 162),
                 );
                 if icon_button(ui, Icon::Minus, BtnStyle::Secondary, 28.0)
                     .on_hover_text("Zoom out")
@@ -1707,7 +2369,7 @@ impl AnalyzerApp {
                 }
             });
         });
-        ui.add_space(8.0);
+        ui.add_space(10.0);
 
         let (rect, response) = ui.allocate_exact_size(
             Vec2::new(ui.available_width(), ui.available_height().max(180.0)),
@@ -1729,14 +2391,19 @@ impl AnalyzerApp {
         }
 
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 14.0, CANVAS_BG);
+        painter.rect_filled(rect, 8.0, Color32::from_rgb(17, 18, 17));
         draw_dot_grid(
             &painter,
             rect.shrink(1.0),
             self.map_camera.pan,
             self.map_camera.zoom,
         );
-        painter.rect_stroke(rect, 14.0, Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
+        painter.rect_stroke(
+            rect,
+            8.0,
+            Stroke::new(1.0_f32, Color32::from_rgb(44, 46, 44)),
+            StrokeKind::Inside,
+        );
         let canvas = painter.with_clip_rect(rect.shrink(1.0));
         let center = rect.center();
         let zoom = self.map_camera.zoom;
@@ -1769,11 +2436,11 @@ impl AnalyzerApp {
                 );
             } else {
                 let col = match edge.kind {
-                    MapEdgeKind::Calls => ACCENT,
-                    MapEdgeKind::Requires => WARNING,
-                    MapEdgeKind::UsesGlobal => Color32::from_rgb(138, 154, 178),
-                    MapEdgeKind::ConnectsEvent => WALKTHROUGH,
-                    MapEdgeKind::Contains => BORDER_STRONG,
+                    MapEdgeKind::Calls => CYAN,
+                    MapEdgeKind::Requires => AMBER,
+                    MapEdgeKind::UsesGlobal => Color32::from_rgb(126, 158, 186),
+                    MapEdgeKind::ConnectsEvent => ROSE,
+                    MapEdgeKind::Contains => Color32::from_rgb(96, 104, 104),
                 };
                 paint_dashed_curve(
                     &canvas,
@@ -1845,13 +2512,7 @@ impl AnalyzerApp {
         }
 
         if rect.width() > 330.0 {
-            canvas.text(
-                Pos2::new(rect.left() + 16.0, rect.bottom() - 15.0),
-                Align2::LEFT_BOTTOM,
-                "Click a node to jump to its source",
-                FontId::proportional(10.2),
-                FAINT,
-            );
+            paint_canvas_hint(&canvas, rect, "Click a node to jump to its source");
         }
         paint_canvas_stat(
             &canvas,
@@ -1862,224 +2523,6 @@ impl AnalyzerApp {
         if let Some(path) = open_required_file {
             self.open_path(path);
         }
-    }
-
-    fn draw_walkthrough_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::bottom("walkthrough_bar")
-            .frame(
-                egui::Frame::new()
-                    .fill(WALK_BG)
-                    .inner_margin(Margin {
-                        left: 14,
-                        right: 14,
-                        top: 7,
-                        bottom: 7,
-                    })
-                    .stroke(Stroke::new(1.0_f32, with_alpha(WALKTHROUGH, 34))),
-            )
-            .show(ctx, |ui| {
-                let Some(result) = self.result.clone() else {
-                    ui.horizontal(|ui| {
-                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                        paint_icon(
-                            ui.painter(),
-                            Icon::Sparkle,
-                            ir.center(),
-                            with_alpha(WALKTHROUGH, 120),
-                            13.5,
-                        );
-                        ui.label(
-                            RichText::new("Static walkthrough is ready once analysis finishes.")
-                                .font(FontId::proportional(11.5))
-                                .color(MUTED),
-                        );
-                    });
-                    return;
-                };
-
-                if !self.walkthrough.active {
-                    ui.horizontal(|ui| {
-                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                        paint_icon(
-                            ui.painter(),
-                            Icon::Sparkle,
-                            ir.center(),
-                            WALKTHROUGH_LIGHT,
-                            13.5,
-                        );
-                        ui.label(
-                            RichText::new("Walkthrough")
-                                .font(font_semibold(12.0))
-                                .color(WALKTHROUGH_LIGHT),
-                        );
-                        ui.label(
-                            RichText::new(ellipsize(&self.walkthrough.status_note, 76))
-                                .font(FontId::proportional(11.5))
-                                .color(MUTED),
-                        )
-                        .on_hover_text(&self.walkthrough.status_note);
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            if pill_button(
-                                ui,
-                                "Start walkthrough",
-                                Some(Icon::Play),
-                                BtnStyle::Violet,
-                                28.0,
-                            )
-                            .on_hover_text(
-                                "Step through the selected function without executing code",
-                            )
-                            .clicked()
-                            {
-                                self.walkthrough.start(&result, self.selected_function);
-                                self.sync_walkthrough_selection(&result);
-                            }
-                        });
-                    });
-                    return;
-                }
-
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
-                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    paint_icon(
-                        ui.painter(),
-                        Icon::Sparkle,
-                        ir.center(),
-                        WALKTHROUGH_LIGHT,
-                        13.5,
-                    );
-                    ui.label(
-                        RichText::new("Walkthrough")
-                            .font(font_semibold(12.0))
-                            .color(WALKTHROUGH_LIGHT),
-                    );
-
-                    let back_clicked = ui
-                        .add_enabled_ui(self.walkthrough.cursor > 0, |ui| {
-                            pill_button(
-                                ui,
-                                "Back",
-                                Some(Icon::ChevronLeft),
-                                BtnStyle::Secondary,
-                                28.0,
-                            )
-                        })
-                        .inner
-                        .clicked();
-                    if back_clicked {
-                        self.walkthrough.back();
-                        self.sync_walkthrough_selection(&result);
-                    }
-
-                    let choices = self.walkthrough.outgoing_choices(&result);
-                    if choices.len() > 1 {
-                        for edge in &choices {
-                            let label = if edge.kind.label().is_empty() {
-                                "Next"
-                            } else {
-                                edge.kind.label()
-                            };
-                            if pill_button(
-                                ui,
-                                label,
-                                Some(Icon::ChevronRight),
-                                BtnStyle::Violet,
-                                28.0,
-                            )
-                            .clicked()
-                            {
-                                self.walkthrough.step_edge(&result, edge);
-                                self.sync_walkthrough_selection(&result);
-                            }
-                        }
-                    } else if pill_button(
-                        ui,
-                        "Next",
-                        Some(Icon::ChevronRight),
-                        BtnStyle::Secondary,
-                        28.0,
-                    )
-                    .clicked()
-                    {
-                        self.walkthrough.next_default(&result);
-                        self.sync_walkthrough_selection(&result);
-                    }
-
-                    if self.walkthrough.can_enter_call(&result).is_some()
-                        && self.walkthrough.can_enter_call(&result).is_some()
-                    {
-                        let name = self.walkthrough.can_enter_call(&result).unwrap().1;
-                        let label = format!("Enter {}", ellipsize(&name, 18));
-                        if pill_button(ui, &label, Some(Icon::Flow), BtnStyle::Violet, 28.0)
-                            .on_hover_text("Step into this call with its own call-stack frame")
-                            .clicked()
-                        {
-                            self.walkthrough.enter_call(&result);
-                            self.sync_walkthrough_selection(&result);
-                        }
-                    }
-
-                    if pill_button(ui, "Restart", None, BtnStyle::Ghost, 28.0).clicked() {
-                        self.walkthrough.restart(&result, self.selected_function);
-                        self.sync_walkthrough_selection(&result);
-                    }
-                    if pill_button(ui, "Exit", None, BtnStyle::Ghost, 28.0).clicked() {
-                        self.walkthrough.exit();
-                    }
-
-                    ui.separator();
-                    ui.label(
-                        RichText::new(ellipsize(&self.walkthrough.status_note, 72))
-                            .font(FontId::proportional(11.3))
-                            .color(MUTED),
-                    )
-                    .on_hover_text(&self.walkthrough.status_note);
-                });
-
-                if let Some(snap) = self.walkthrough.current() {
-                    if !snap.env.is_empty() || !snap.call_stack.is_empty() {
-                        ui.add_space(4.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                            badge(
-                                ui,
-                                &format!("DEPTH {}", snap.call_stack.len() + 1),
-                                WALKTHROUGH_LIGHT,
-                                with_alpha(WALKTHROUGH, 34),
-                                Some(with_alpha(WALKTHROUGH, 90)),
-                            );
-                            for (name, val) in snap.env.iter().take(7) {
-                                let col = if val.is_unknown { WARNING } else { SUCCESS };
-                                egui::Frame::new()
-                                    .fill(with_alpha(SURFACE, 210))
-                                    .stroke(Stroke::new(1.0_f32, BORDER_SOFT))
-                                    .corner_radius(6.0)
-                                    .inner_margin(Margin {
-                                        left: 7,
-                                        right: 7,
-                                        top: 2,
-                                        bottom: 2,
-                                    })
-                                    .show(ui, |ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        ui.label(
-                                            RichText::new(name).font(font_mono(10.2)).color(MUTED),
-                                        );
-                                        ui.label(
-                                            RichText::new("=").font(font_mono(10.2)).color(FAINT),
-                                        );
-                                        ui.label(
-                                            RichText::new(ellipsize(&val.summary, 26))
-                                                .font(font_mono(10.2))
-                                                .color(col),
-                                        );
-                                    });
-                            }
-                        });
-                    }
-                }
-            });
     }
 
     fn sync_walkthrough_selection(&mut self, result: &AnalysisResult) {
@@ -2096,6 +2539,233 @@ impl AnalyzerApp {
                 }
             }
         }
+    }
+
+    fn walkthrough_controls(&mut self, ui: &mut egui::Ui, result: &AnalysisResult) {
+        let back_clicked = ui
+            .add_enabled_ui(self.walkthrough.cursor > 0, |ui| {
+                pill_button(
+                    ui,
+                    "Back",
+                    Some(Icon::ChevronLeft),
+                    BtnStyle::Secondary,
+                    28.0,
+                )
+            })
+            .inner
+            .clicked();
+        if back_clicked {
+            self.walkthrough.back();
+            self.sync_walkthrough_selection(result);
+        }
+
+        let choices = self.walkthrough.outgoing_choices(result);
+        if choices.len() > 1 {
+            for edge in &choices {
+                let label = if edge.kind.label().is_empty() {
+                    "Next"
+                } else {
+                    edge.kind.label()
+                };
+                if pill_button(
+                    ui,
+                    label,
+                    Some(Icon::ChevronRight),
+                    BtnStyle::Violet,
+                    28.0,
+                )
+                .clicked()
+                {
+                    self.walkthrough.step_edge(result, edge);
+                    self.sync_walkthrough_selection(result);
+                }
+            }
+        } else if pill_button(
+            ui,
+            "Next",
+            Some(Icon::ChevronRight),
+            BtnStyle::Secondary,
+            28.0,
+        )
+        .clicked()
+        {
+            self.walkthrough.next_default(result);
+            self.sync_walkthrough_selection(result);
+        }
+
+        if let Some((_, name)) = self.walkthrough.can_enter_call(result) {
+            let label = format!("Enter {}", ellipsize(&name, 18));
+            if pill_button(ui, &label, Some(Icon::Flow), BtnStyle::Violet, 28.0)
+                .on_hover_text("Step into this call with its own call-stack frame")
+                .clicked()
+            {
+                self.walkthrough.enter_call(result);
+                self.sync_walkthrough_selection(result);
+            }
+        }
+
+        if pill_button(ui, "Restart", None, BtnStyle::GhostStrong, 28.0).clicked() {
+            self.walkthrough.restart(result, self.selected_function);
+            self.sync_walkthrough_selection(result);
+        }
+        if pill_button(ui, "Exit", None, BtnStyle::Ghost, 28.0).clicked() {
+            self.walkthrough.exit();
+        }
+    }
+
+    fn walkthrough_controls_rtl(&mut self, ui: &mut egui::Ui, result: &AnalysisResult) {
+        let mut do_exit = false;
+        let mut do_restart = false;
+        let mut do_enter = false;
+        let mut clicked_choice: Option<usize> = None;
+        let mut do_next = false;
+        let mut do_back = false;
+
+        if pill_button(ui, "Exit", None, BtnStyle::Ghost, 28.0).clicked() {
+            do_exit = true;
+        }
+        if pill_button(ui, "Restart", None, BtnStyle::GhostStrong, 28.0).clicked() {
+            do_restart = true;
+        }
+        if let Some((_, name)) = self.walkthrough.can_enter_call(result) {
+            let label = format!("Enter {}", ellipsize(&name, 16));
+            if pill_button(ui, &label, Some(Icon::Flow), BtnStyle::Violet, 28.0)
+                .on_hover_text("Step into this call with its own call-stack frame")
+                .clicked()
+            {
+                do_enter = true;
+            }
+        }
+        let choices = self.walkthrough.outgoing_choices(result);
+        if choices.len() > 1 {
+            for (i, edge) in choices.iter().enumerate() {
+                let label = if edge.kind.label().is_empty() {
+                    "Next"
+                } else {
+                    edge.kind.label()
+                };
+                if pill_button(
+                    ui,
+                    label,
+                    Some(Icon::ChevronRight),
+                    BtnStyle::Violet,
+                    28.0,
+                )
+                .clicked()
+                {
+                    clicked_choice = Some(i);
+                }
+            }
+        } else if pill_button(
+            ui,
+            "Next",
+            Some(Icon::ChevronRight),
+            BtnStyle::Secondary,
+            28.0,
+        )
+        .clicked()
+        {
+            do_next = true;
+        }
+        let back_resp = ui.add_enabled_ui(self.walkthrough.cursor > 0, |ui| {
+            pill_button(
+                ui,
+                "Back",
+                Some(Icon::ChevronLeft),
+                BtnStyle::Secondary,
+                28.0,
+            )
+        });
+        if back_resp.inner.clicked() {
+            do_back = true;
+        }
+
+        if do_exit {
+            self.walkthrough.exit();
+        }
+        if do_restart {
+            self.walkthrough.restart(result, self.selected_function);
+            self.sync_walkthrough_selection(result);
+        }
+        if do_enter {
+            self.walkthrough.enter_call(result);
+            self.sync_walkthrough_selection(result);
+        }
+        if let Some(i) = clicked_choice {
+            if let Some(edge) = choices.get(i) {
+                self.walkthrough.step_edge(result, edge);
+                self.sync_walkthrough_selection(result);
+            }
+        }
+        if do_next {
+            self.walkthrough.next_default(result);
+            self.sync_walkthrough_selection(result);
+        }
+        if do_back {
+            self.walkthrough.back();
+            self.sync_walkthrough_selection(result);
+        }
+    }
+
+    fn draw_walkthrough_status(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+            let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+            paint_icon(ui.painter(), Icon::Sparkle, ir.center(), LIME, 13.0);
+            ui.label(
+                RichText::new("Walkthrough")
+                    .font(font_semibold(11.6))
+                    .color(LIME),
+            );
+            ui.label(
+                RichText::new(ellipsize(&self.walkthrough.status_note, 90))
+                    .font(font_regular(11.3))
+                    .color(MUTED),
+            )
+            .on_hover_text(&self.walkthrough.status_note);
+            if let Some(snap) = self.walkthrough.current() {
+                badge_sized(
+                    ui,
+                    &format!("DEPTH {}", snap.call_stack.len() + 1),
+                    LIME,
+                    with_alpha(LIME, 26),
+                    Some(with_alpha(LIME, 80)),
+                    9.2,
+                    18.0,
+                );
+                for (name, val) in snap.env.iter().take(8) {
+                    let col = if val.is_unknown {
+                        Color32::from_rgb(233, 184, 98)
+                    } else {
+                        Color32::from_rgb(150, 222, 184)
+                    };
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(24, 24, 23))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(48, 48, 45)))
+                        .corner_radius(5.0)
+                        .inner_margin(Margin {
+                            left: 7,
+                            right: 7,
+                            top: 2,
+                            bottom: 2,
+                        })
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(RichText::new(name).font(font_mono(10.2)).color(MUTED));
+                            ui.label(
+                                RichText::new("=")
+                                    .font(font_mono(10.2))
+                                    .color(Color32::from_rgb(108, 108, 103)),
+                            );
+                            ui.label(
+                                RichText::new(ellipsize(&val.summary, 24))
+                                    .font(font_mono(10.2))
+                                    .color(col),
+                            );
+                        });
+                }
+            }
+        });
     }
 
     fn draw_diagnostics_drawer(&mut self, ctx: &egui::Context) {
@@ -2121,290 +2791,504 @@ impl AnalyzerApp {
             .filter(|d| d.severity == Severity::Info)
             .count();
         let open = self.diagnostics_open;
+        let result_ready = self.result.is_some();
+        let result_snapshot = self.result.clone();
 
-        egui::TopBottomPanel::bottom("diagnostics")
-            .resizable(open)
-            .default_height(170.0)
-            .min_height(38.0)
-            .max_height(360.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(PANEL)
-                    .inner_margin(Margin { left: 14, right: 14, top: 7, bottom: 7 })
-                    .stroke(Stroke::new(1.0_f32, BORDER_SOFT)),
+        let heading = if errors > 0 {
+            format!(
+                "DIAGNOSTICS ({errors} ERROR{})",
+                if errors == 1 { "" } else { "S" }
             )
+        } else if warnings > 0 {
+            format!(
+                "DIAGNOSTICS ({warnings} WARNING{})",
+                if warnings == 1 { "" } else { "S" }
+            )
+        } else if infos > 0 {
+            format!("DIAGNOSTICS ({infos} INFO)")
+        } else if result_ready {
+            "DIAGNOSTICS (ALL CLEAR)".to_owned()
+        } else {
+            "DIAGNOSTICS".to_owned()
+        };
+        let (head_color, head_icon) = if errors > 0 {
+            (RED_BRIGHT, Icon::Warning)
+        } else if warnings > 0 {
+            (Color32::from_rgb(233, 184, 98), Icon::Warning)
+        } else if infos > 0 {
+            (CYAN_BRIGHT, Icon::Info)
+        } else if result_ready {
+            (Color32::from_rgb(176, 226, 126), Icon::CircleCheck)
+        } else {
+            (MUTED, Icon::Sparkle)
+        };
+
+        let mut panel = egui::TopBottomPanel::bottom("diagnostics");
+        if open {
+            panel = panel
+                .resizable(true)
+                .default_height(118.0)
+                .min_height(100.0)
+                .max_height(440.0);
+        } else {
+            panel = panel.resizable(false);
+        }
+        let wide = ctx.screen_rect().width() >= 900.0;
+
+        panel
+            .frame(egui::Frame::new().fill(BG).inner_margin(Margin {
+                left: 18,
+                right: 18,
+                top: 6,
+                bottom: 14,
+            }))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let chevron = if open {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    };
-                    if pill_button(ui, "Diagnostics", Some(chevron), BtnStyle::GhostStrong, 26.0)
-                        .clicked()
-                    {
-                        self.diagnostics_open = !self.diagnostics_open;
-                    }
-                    ui.add_space(2.0);
-
-                    if errors > 0 {
-                        badge(
-                            ui,
-                            &format!("{errors} error{}", if errors == 1 { "" } else { "s" }),
-                            ERROR,
-                            with_alpha(ERROR, 26),
-                            Some(with_alpha(ERROR, 72)),
-                        );
-                    }
-                    if warnings > 0 {
-                        badge(
-                            ui,
-                            &format!("{warnings} warning{}", if warnings == 1 { "" } else { "s" }),
-                            WARNING,
-                            with_alpha(WARNING, 24),
-                            Some(with_alpha(WARNING, 70)),
-                        );
-                    }
-                    if infos > 0 {
-                        badge(
-                            ui,
-                            &format!("{infos} info"),
-                            ACCENT_LIGHT,
-                            with_alpha(ACCENT, 24),
-                            Some(with_alpha(ACCENT, 65)),
-                        );
-                    }
-                    if errors == 0 && warnings == 0 && infos == 0 && self.result.is_some() {
-                        badge(
-                            ui,
-                            "All clear",
-                            SUCCESS,
-                            with_alpha(SUCCESS, 24),
-                            Some(with_alpha(SUCCESS, 70)),
-                        );
-                    }
-
-                    if open {
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            if ui.available_width() > 300.0 {
-                                let mk = |name: &str, count: usize| format!("{name} {count}");
-                                let mut filter_btn = |ui: &mut egui::Ui,
-                                                      filter: DiagFilter,
-                                                      label: String,
-                                                      count: usize| {
-                                    let selected = self.diag_filter == filter;
-                                    let style = if selected {
-                                        BtnStyle::AccentSoft
-                                    } else {
-                                        BtnStyle::Ghost
-                                    };
-                                    if pill_button(ui, &label, None, style, 24.0).clicked() {
-                                        self.diag_filter = filter;
-                                    }
-                                    let _ = count;
-                                };
-                                filter_btn(ui, DiagFilter::Info, mk("Info", infos), infos);
-                                filter_btn(
-                                    ui,
-                                    DiagFilter::Warnings,
-                                    mk("Warnings", warnings),
-                                    warnings,
-                                );
-                                filter_btn(ui, DiagFilter::Errors, mk("Errors", errors), errors);
-                                filter_btn(
-                                    ui,
-                                    DiagFilter::All,
-                                    mk("All", all_diags.len()),
-                                    all_diags.len(),
-                                );
-                            }
-                        });
-                    }
-                });
-
-                if !open {
-                    return;
-                }
-
-                ui.add_space(6.0);
-                if self.result.is_none() {
-                    ui.label(
-                        RichText::new("Analyzing source…")
-                            .font(FontId::proportional(11.8))
-                            .color(MUTED),
-                    );
-                    return;
-                }
-
-                let filtered: Vec<(usize, &Diagnostic)> = all_diags
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, d)| match self.diag_filter {
-                        DiagFilter::All => true,
-                        DiagFilter::Errors => d.severity == Severity::Error,
-                        DiagFilter::Warnings => d.severity == Severity::Warning,
-                        DiagFilter::Info => d.severity == Severity::Info,
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(29, 29, 28))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(52, 52, 49)))
+                    .corner_radius(10.0)
+                    .shadow(ui::panel_shadow())
+                    .inner_margin(Margin {
+                        left: 14,
+                        right: 14,
+                        top: 0,
+                        bottom: if open { 10 } else { 6 },
                     })
-                    .collect();
-
-                if filtered.is_empty() {
-                    ui.label(
-                        RichText::new(
-                            "No diagnostics match this filter. A clean report does not prove runtime correctness in Roblox.",
-                        )
-                        .font(FontId::proportional(11.8))
-                        .color(MUTED),
-                    );
-                    return;
-                }
-
-                ScrollArea::vertical()
-                    .id_salt("diagnostics_scroll")
-                    .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        for (idx, diag) in filtered {
-                            let expanded = self.expanded_diag == Some(idx);
-                            let sev_color = match diag.severity {
-                                Severity::Error => ERROR,
-                                Severity::Warning => WARNING,
-                                Severity::Info => ACCENT_LIGHT,
-                            };
-                            let loc = diag
-                                .line
-                                .map(|l| format!("line {l}"))
-                                .unwrap_or_else(|| "document".to_owned());
-                            let frame = egui::Frame::new()
-                                .fill(if expanded { SURFACE } else { CANVAS_BG })
+                        ui.set_width(ui.available_width());
+                        if open {
+                            let avail_h = ui.available_height();
+                            ui.set_min_height(avail_h.max(80.0));
+                        }
+
+                        let header_h = 44.0_f32;
+                        let header_rect = Rect::from_min_size(
+                            ui.cursor().min,
+                            Vec2::new(ui.available_width(), header_h),
+                        );
+                        ui.allocate_rect(header_rect, Sense::hover());
+
+                        let painter = ui.painter().clone();
+                        let icon_center =
+                            Pos2::new(header_rect.left() + 10.0, header_rect.center().y);
+                        paint_icon(&painter, head_icon, icon_center, head_color, 15.5);
+                        let title_font = font_display(if header_rect.width() < 560.0 {
+                            15.0
+                        } else {
+                            18.0
+                        });
+                        let title_rect = paint_text_tracked(
+                            &painter,
+                            Pos2::new(icon_center.x + 21.0, header_rect.center().y + 0.6),
+                            Align2::LEFT_CENTER,
+                            &heading,
+                            title_font,
+                            head_color,
+                            0.7,
+                        );
+                        if !open {
+                            paint_icon(
+                                &painter,
+                                Icon::ChevronRight,
+                                Pos2::new(
+                                    title_rect.right() + 14.0,
+                                    header_rect.center().y + 0.4,
+                                ),
+                                with_alpha(head_color, 150),
+                                10.0,
+                            );
+                        }
+
+                        // Walkthrough entry point / controls live in the header.
+                        if self.walkthrough.active {
+                            if wide {
+                                let child_rect = Rect::from_min_max(
+                                    Pos2::new(
+                                        header_rect.left() + 250.0,
+                                        header_rect.top() + 7.0,
+                                    ),
+                                    Pos2::new(header_rect.right(), header_rect.bottom() - 7.0),
+                                );
+                                let mut cui = ui.new_child(
+                                    UiBuilder::new()
+                                        .max_rect(child_rect)
+                                        .layout(Layout::right_to_left(Align::Center)),
+                                );
+                                cui.set_clip_rect(child_rect);
+                                if let Some(res) = result_snapshot.as_ref() {
+                                    self.walkthrough_controls_rtl(&mut cui, res);
+                                }
+                            }
+                        } else {
+                            let child_rect = Rect::from_min_max(
+                                Pos2::new(header_rect.left() + 190.0, header_rect.top() + 7.0),
+                                Pos2::new(header_rect.right(), header_rect.bottom() - 7.0),
+                            );
+                            let mut cui = ui.new_child(
+                                UiBuilder::new()
+                                    .max_rect(child_rect)
+                                    .layout(Layout::right_to_left(Align::Center)),
+                            );
+                            cui.set_clip_rect(child_rect);
+                            if pill_button(
+                                &mut cui,
+                                "Start Walkthrough",
+                                Some(Icon::Play),
+                                BtnStyle::Secondary,
+                                30.0,
+                            )
+                            .on_hover_text(
+                                "Step through the selected function without executing code",
+                            )
+                            .clicked()
+                            {
+                                if let Some(res) = result_snapshot.as_ref() {
+                                    self.walkthrough.start(res, self.selected_function);
+                                    self.sync_walkthrough_selection(res);
+                                }
+                            }
+                        }
+
+                        // Clicking the title toggles the drawer.
+                        let toggle_rect = Rect::from_min_max(
+                            header_rect.left_top(),
+                            Pos2::new(
+                                (title_rect.right() + if open { 10.0 } else { 26.0 })
+                                    .min(header_rect.right()),
+                                header_rect.bottom(),
+                            ),
+                        );
+                        let toggle_resp = ui.interact(
+                            toggle_rect,
+                            ui.id().with("diag_toggle"),
+                            Sense::click(),
+                        );
+                        if toggle_resp
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            self.diagnostics_open = !self.diagnostics_open;
+                        }
+
+                        if self.walkthrough.active {
+                            if !wide {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                                    if let Some(res) = result_snapshot.as_ref() {
+                                        self.walkthrough_controls(ui, res);
+                                    }
+                                });
+                            }
+                            ui.add_space(2.0);
+                            self.draw_walkthrough_status(ui);
+                            ui.add_space(3.0);
+                        }
+
+                        let body_top = ui.cursor().top();
+                        ui.painter().hline(
+                            ui.max_rect().x_range(),
+                            body_top - 0.5,
+                            Stroke::new(1.0_f32, Color32::from_rgb(44, 44, 42)),
+                        );
+
+                        if !open {
+                            return;
+                        }
+                        ui.add_space(8.0);
+
+                        if result_snapshot.is_none() {
+                            ui.label(
+                                RichText::new("Analyzing source…")
+                                    .font(font_regular(11.8))
+                                    .color(MUTED),
+                            );
+                            return;
+                        }
+
+                        if all_diags.len() > 1 {
+                            ui.horizontal(|ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    let mk = |name: &str, count: usize| format!("{name} {count}");
+                                    let mut filter_btn = |ui: &mut egui::Ui,
+                                                          filter: DiagFilter,
+                                                          label: String| {
+                                        let selected = self.diag_filter == filter;
+                                        let style = if selected {
+                                            BtnStyle::AccentSoft
+                                        } else {
+                                            BtnStyle::Ghost
+                                        };
+                                        if pill_button(ui, &label, None, style, 23.0).clicked() {
+                                            self.diag_filter = filter;
+                                        }
+                                    };
+                                    filter_btn(ui, DiagFilter::Info, mk("Info", infos));
+                                    filter_btn(
+                                        ui,
+                                        DiagFilter::Warnings,
+                                        mk("Warnings", warnings),
+                                    );
+                                    filter_btn(ui, DiagFilter::Errors, mk("Errors", errors));
+                                    filter_btn(
+                                        ui,
+                                        DiagFilter::All,
+                                        mk("All", all_diags.len()),
+                                    );
+                                });
+                            });
+                            ui.add_space(2.0);
+                        }
+
+                        let filtered: Vec<(usize, &Diagnostic)> = all_diags
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, d)| match self.diag_filter {
+                                DiagFilter::All => true,
+                                DiagFilter::Errors => d.severity == Severity::Error,
+                                DiagFilter::Warnings => d.severity == Severity::Warning,
+                                DiagFilter::Info => d.severity == Severity::Info,
+                            })
+                            .collect();
+
+                        if filtered.is_empty() {
+                            let clean = all_diags.is_empty();
+                            egui::Frame::new()
+                                .fill(if clean {
+                                    Color32::from_rgb(24, 45, 35)
+                                } else {
+                                    Color32::from_rgb(24, 24, 23)
+                                })
                                 .stroke(Stroke::new(
                                     1.0_f32,
-                                    if expanded {
-                                        with_alpha(sev_color, 110)
+                                    if clean {
+                                        Color32::from_rgb(70, 150, 112)
                                     } else {
-                                        BORDER_SOFT
+                                        Color32::from_rgb(52, 52, 49)
                                     },
                                 ))
-                                .corner_radius(9.0)
-                                .inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 8 });
-                            let frame_resp = frame.show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 7.0;
-                                    let (dr, _) =
-                                        ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                                    ui.painter().circle_filled(
-                                        dr.center(),
-                                        6.5,
-                                        with_alpha(sev_color, 42),
-                                    );
-                                    ui.painter().circle_filled(dr.center(), 3.0, sev_color);
-                                    ui.label(
-                                        RichText::new(&diag.title)
-                                            .font(font_semibold(12.2))
-                                            .color(TEXT),
-                                    );
-                                    badge(
-                                        ui,
-                                        &loc,
-                                        MUTED,
-                                        with_alpha(SURFACE, 220),
-                                        Some(BORDER_SOFT),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        let (cr, _) = ui.allocate_exact_size(
+                                .corner_radius(8.0)
+                                .inner_margin(Margin {
+                                    left: 14,
+                                    right: 14,
+                                    top: 10,
+                                    bottom: 10,
+                                })
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        let (ir, _) = ui.allocate_exact_size(
                                             Vec2::splat(16.0),
                                             Sense::hover(),
                                         );
                                         paint_icon(
                                             ui.painter(),
-                                            if expanded {
-                                                Icon::ChevronDown
+                                            if clean {
+                                                Icon::CircleCheck
                                             } else {
-                                                Icon::ChevronRight
+                                                Icon::Info
                                             },
-                                            cr.center(),
-                                            FAINT,
-                                            11.0,
+                                            ir.center(),
+                                            if clean {
+                                                Color32::from_rgb(150, 222, 184)
+                                            } else {
+                                                MUTED
+                                            },
+                                            15.0,
                                         );
-                                        let meta = format!(
-                                            "{}  ·  {}",
-                                            diag.source.label(),
-                                            diag.confidence.label()
+                                        ui.label(
+                                            RichText::new(if clean {
+                                                "All clear — no diagnostics found."
+                                            } else {
+                                                "No diagnostics match this filter."
+                                            })
+                                            .font(font_semibold(12.4))
+                                            .color(if clean {
+                                                Color32::from_rgb(196, 234, 206)
+                                            } else {
+                                                TEXT
+                                            }),
                                         );
-                                        if ui.available_width() > meta.len() as f32 * 6.2 {
-                                            ui.label(
-                                                RichText::new(meta)
-                                                    .font(FontId::proportional(10.5))
-                                                    .color(FAINT),
-                                            );
-                                        }
+                                    });
+                                    ui.add_space(2.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(24.0);
+                                        ui.label(
+                                            RichText::new(if clean {
+                                                "A clean static report does not prove runtime correctness in Roblox."
+                                            } else {
+                                                "Switch the filter above to see the other diagnostics."
+                                            })
+                                            .font(font_regular(11.6))
+                                            .color(MUTED),
+                                        );
                                     });
                                 });
-                                ui.add_space(3.0);
-                                ui.label(
-                                    RichText::new(&diag.message)
-                                        .font(FontId::proportional(11.8))
-                                        .color(MUTED),
-                                );
+                            return;
+                        }
 
-                                if expanded {
-                                    ui.add_space(7.0);
-                                    egui::Frame::new()
-                                        .fill(PANEL_DEEP)
-                                        .stroke(Stroke::new(1.0_f32, BORDER_SOFT))
+                        ScrollArea::vertical()
+                            .id_salt("diagnostics_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 8.0;
+                                for (idx, diag) in filtered {
+                                    let expanded = self.expanded_diag == Some(idx);
+                                    let (sev_main, sev_bg, sev_border, sev_icon, title_color, msg_color) =
+                                        match diag.severity {
+                                            Severity::Error => (
+                                                ERROR,
+                                                RED_BG,
+                                                RED_BORDER,
+                                                Icon::Warning,
+                                                RED_BRIGHT,
+                                                Color32::from_rgb(232, 202, 198),
+                                            ),
+                                            Severity::Warning => (
+                                                WARNING,
+                                                AMBER_BG,
+                                                AMBER_BORDER,
+                                                Icon::Warning,
+                                                AMBER_SOFT,
+                                                Color32::from_rgb(211, 198, 172),
+                                            ),
+                                            Severity::Info => (
+                                                CYAN,
+                                                Color32::from_rgb(21, 42, 46),
+                                                CYAN_DIM,
+                                                Icon::Info,
+                                                CYAN_BRIGHT,
+                                                Color32::from_rgb(191, 214, 216),
+                                            ),
+                                        };
+                                    let title = match diag.line {
+                                        Some(l) => format!("{} (line {l})", diag.title),
+                                        None => diag.title.clone(),
+                                    };
+                                    let frame_resp = egui::Frame::new()
+                                        .fill(if expanded {
+                                            mix(sev_bg, sev_main, 0.10)
+                                        } else {
+                                            sev_bg
+                                        })
+                                        .stroke(Stroke::new(
+                                            1.0_f32,
+                                            if expanded {
+                                                mix(sev_border, sev_main, 0.35)
+                                            } else {
+                                                sev_border
+                                            },
+                                        ))
                                         .corner_radius(8.0)
                                         .inner_margin(Margin {
-                                            left: 11,
-                                            right: 11,
-                                            top: 9,
-                                            bottom: 9,
+                                            left: 14,
+                                            right: 14,
+                                            top: 8,
+                                            bottom: 8,
                                         })
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
-                                            diag_section(ui, "WHY", &diag.explanation, TEXT);
-                                            ui.add_space(5.0);
-                                            diag_section(
-                                                ui,
-                                                "SUGGESTED INVESTIGATION",
-                                                &diag.suggestion,
-                                                Color32::from_rgb(176, 236, 218),
-                                            );
-                                            ui.add_space(6.0);
-                                            diag_inline(
-                                                ui,
-                                                "EVIDENCE",
-                                                &ellipsize(&diag.evidence, 140),
-                                            );
-                                            diag_inline(
-                                                ui,
-                                                "DETAIL",
-                                                &ellipsize(&diag.technical_detail, 160),
-                                            );
+                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 8.0;
+                                                let (ir, _) = ui.allocate_exact_size(
+                                                    Vec2::splat(16.0),
+                                                    Sense::hover(),
+                                                );
+                                                paint_icon(
+                                                    ui.painter(),
+                                                    sev_icon,
+                                                    ir.center(),
+                                                    sev_main,
+                                                    15.5,
+                                                );
+                                                ui.label(
+                                                    RichText::new(&title)
+                                                        .font(font_semibold(12.8))
+                                                        .color(title_color),
+                                                );
+                                            });
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.add_space(24.0);
+                                                ui.label(
+                                                    RichText::new(&diag.message)
+                                                        .font(font_regular(11.8))
+                                                        .color(msg_color),
+                                                );
+                                            });
+
+                                            if expanded {
+                                                ui.add_space(8.0);
+                                                egui::Frame::new()
+                                                    .fill(Color32::from_rgba_unmultiplied(
+                                                        0, 0, 0, 70,
+                                                    ))
+                                                    .stroke(Stroke::new(
+                                                        1.0_f32,
+                                                        with_alpha(sev_border, 110),
+                                                    ))
+                                                    .corner_radius(7.0)
+                                                    .inner_margin(Margin {
+                                                        left: 11,
+                                                        right: 11,
+                                                        top: 9,
+                                                        bottom: 9,
+                                                    })
+                                                    .show(ui, |ui| {
+                                                        ui.set_width(ui.available_width());
+                                                        diag_section(
+                                                            ui,
+                                                            "WHY",
+                                                            &diag.explanation,
+                                                            Color32::from_rgb(238, 230, 214),
+                                                        );
+                                                        ui.add_space(5.0);
+                                                        diag_section(
+                                                            ui,
+                                                            "SUGGESTED INVESTIGATION",
+                                                            &diag.suggestion,
+                                                            Color32::from_rgb(180, 234, 220),
+                                                        );
+                                                        ui.add_space(6.0);
+                                                        diag_inline(
+                                                            ui,
+                                                            "EVIDENCE",
+                                                            &ellipsize(&diag.evidence, 140),
+                                                        );
+                                                        diag_inline(
+                                                            ui,
+                                                            "DETAIL",
+                                                            &ellipsize(
+                                                                &diag.technical_detail,
+                                                                160,
+                                                            ),
+                                                        );
+                                                    });
+                                            }
                                         });
+
+                                    if frame_resp
+                                        .response
+                                        .interact(Sense::click())
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        self.expanded_diag =
+                                            if expanded { None } else { Some(idx) };
+                                        self.pending_selection = Some(diag.span.clone());
+                                        if let Some(fid) = diag.cfg_function {
+                                            self.selected_function = fid;
+                                            self.flow_camera.needs_fit = true;
+                                        }
+                                        if let (Some(fid), Some(nid)) =
+                                            (diag.cfg_function, diag.cfg_node)
+                                        {
+                                            self.selected_cfg_node = Some((fid, nid));
+                                        }
+                                    }
                                 }
                             });
-
-                            if frame_resp
-                                .response
-                                .interact(Sense::click())
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                self.expanded_diag = if expanded { None } else { Some(idx) };
-                                self.pending_selection = Some(diag.span.clone());
-                                if let Some(fid) = diag.cfg_function {
-                                    self.selected_function = fid;
-                                    self.flow_camera.needs_fit = true;
-                                }
-                                if let (Some(fid), Some(nid)) = (diag.cfg_function, diag.cfg_node)
-                                {
-                                    self.selected_cfg_node = Some((fid, nid));
-                                }
-                            }
-                        }
                     });
             });
     }
@@ -2412,42 +3296,42 @@ impl AnalyzerApp {
 
 fn diag_section(ui: &mut egui::Ui, label: &str, text: &str, color: Color32) {
     ui.label(RichText::new(label).font(font_semibold(9.2)).color(FAINT));
-    ui.label(
-        RichText::new(text)
-            .font(FontId::proportional(11.8))
-            .color(color),
-    );
+    ui.label(RichText::new(text).font(font_regular(11.8)).color(color));
 }
 
 fn diag_inline(ui: &mut egui::Ui, label: &str, text: &str) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.label(RichText::new(label).font(font_semibold(9.2)).color(FAINT));
-        ui.label(RichText::new(text).font(font_mono(10.3)).color(MUTED));
+        ui.label(
+            RichText::new(text)
+                .font(font_mono(10.3))
+                .color(Color32::from_rgb(150, 150, 145)),
+        );
     });
 }
 
 fn cfg_kind_style(kind: CfgNodeKind) -> (Color32, &'static str, bool) {
     match kind {
-        CfgNodeKind::Start => (SUCCESS, "START", true),
-        CfgNodeKind::Exit => (ERROR, "EXIT", true),
-        CfgNodeKind::Statement => (Color32::from_rgb(122, 150, 196), "STATEMENT", false),
-        CfgNodeKind::Condition => (ACCENT, "DECISION", false),
-        CfgNodeKind::LoopHeader => (WARNING, "LOOP", false),
-        CfgNodeKind::Call => (CYAN, "CALL", false),
-        CfgNodeKind::Return => (ERROR, "RETURN", false),
-        CfgNodeKind::Break => (WARNING, "BREAK", false),
-        CfgNodeKind::Continue => (WARNING, "CONTINUE", false),
+        CfgNodeKind::Start => (LIME, "START", true),
+        CfgNodeKind::Exit => (RED, "EXIT", true),
+        CfgNodeKind::Statement => (CYAN, "STATEMENT", false),
+        CfgNodeKind::Condition => (Color32::from_rgb(236, 190, 96), "DECISION", false),
+        CfgNodeKind::LoopHeader => (AMBER, "LOOP", false),
+        CfgNodeKind::Call => (Color32::from_rgb(122, 212, 224), "CALL", false),
+        CfgNodeKind::Return => (ROSE, "RETURN", false),
+        CfgNodeKind::Break => (AMBER_TEXT, "BREAK", false),
+        CfgNodeKind::Continue => (AMBER_TEXT, "CONTINUE", false),
     }
 }
 
 fn map_kind_style(kind: MapNodeKind, resolved_require: bool) -> (Color32, &'static str, bool) {
     match kind {
-        MapNodeKind::File => (ACCENT, "FILE", true),
-        MapNodeKind::Section => (Color32::from_rgb(122, 146, 182), "SECTION", false),
-        MapNodeKind::Function => (SUCCESS, "FUNCTION", false),
-        MapNodeKind::TypeAlias => (WALKTHROUGH, "TYPE", false),
-        MapNodeKind::Variable => (Color32::from_rgb(126, 174, 240), "VARIABLE", false),
+        MapNodeKind::File => (LIME, "FILE", true),
+        MapNodeKind::Section => (Color32::from_rgb(104, 182, 192), "SECTION", false),
+        MapNodeKind::Function => (CYAN, "FUNCTION", false),
+        MapNodeKind::TypeAlias => (Color32::from_rgb(164, 176, 236), "TYPE", false),
+        MapNodeKind::Variable => (SKY, "VARIABLE", false),
         MapNodeKind::Require if resolved_require => (SUCCESS, "REQUIRE", false),
         MapNodeKind::Require => (WARNING, "REQUIRE", false),
         MapNodeKind::ExternalGlobal => (MUTED, "GLOBAL", false),
@@ -2459,44 +3343,72 @@ fn draw_empty_state(ui: &mut egui::Ui, icon: Icon, title: &str, body: &str) {
     let rect = ui.available_rect_before_wrap();
     let painter = ui.painter();
     let c = rect.center();
-    let icon_center = Pos2::new(c.x, c.y - 30.0);
-    painter.circle_filled(icon_center, 26.0, with_alpha(SURFACE, 210));
-    painter.circle_stroke(icon_center, 26.0, Stroke::new(1.0_f32, BORDER));
-    paint_icon(painter, icon, icon_center, ACCENT_LIGHT, 20.0);
-    painter.text(
-        Pos2::new(c.x, c.y + 12.0),
+    let icon_center = Pos2::new(c.x, c.y - 34.0);
+    painter.circle_filled(icon_center, 30.0, Color32::from_rgb(24, 24, 23));
+    painter.circle_stroke(
+        icon_center,
+        30.0,
+        Stroke::new(1.0_f32, Color32::from_rgb(52, 52, 49)),
+    );
+    painter.circle_stroke(icon_center, 36.0, Stroke::new(1.0_f32, with_alpha(LIME, 38)));
+    paint_icon(painter, icon, icon_center, CYAN, 22.0);
+    paint_text_tracked(
+        painter,
+        Pos2::new(c.x, c.y + 14.0),
         Align2::CENTER_CENTER,
-        title,
-        font_semibold(14.0),
+        &title.to_uppercase(),
+        font_display(20.0),
         TEXT,
+        0.6,
     );
     painter.text(
-        Pos2::new(c.x, c.y + 32.0),
+        Pos2::new(c.x, c.y + 38.0),
         Align2::CENTER_CENTER,
         body,
-        FontId::proportional(11.8),
+        font_regular(12.0),
         MUTED,
     );
 }
 
 fn paint_canvas_stat(painter: &egui::Painter, rect: Rect, text: &str) {
-    let galley = painter.layout_no_wrap(text.to_owned(), font_mono(10.0), MUTED);
-    let size = Vec2::new(galley.size().x + 18.0, galley.size().y + 9.0);
+    let font = font_regular(10.8);
+    let color = Color32::from_rgb(158, 158, 154);
+    let galley = painter.layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+    let size = Vec2::new(galley.size().x + 20.0, 25.0);
     let chip = Rect::from_center_size(
         Pos2::new(
             rect.right() - 11.0 - size.x * 0.5,
-            rect.bottom() - 10.0 - size.y * 0.5,
+            rect.bottom() - 11.0 - size.y * 0.5,
         ),
         size,
     );
-    painter.rect_filled(chip, 7.0, with_alpha(PANEL_DEEP, 232));
+    painter.rect_filled(chip, 5.0, Color32::from_rgba_unmultiplied(25, 25, 24, 246));
     painter.rect_stroke(
         chip,
-        7.0,
-        Stroke::new(1.0_f32, BORDER_SOFT),
+        5.0,
+        Stroke::new(1.0_f32, Color32::from_rgb(56, 56, 52)),
         StrokeKind::Inside,
     );
-    painter.galley(chip.center() - galley.size() * 0.5, galley, MUTED);
+    painter.galley(chip.center() - galley.size() * 0.5, galley, color);
+}
+
+fn paint_canvas_hint(painter: &egui::Painter, rect: Rect, text: &str) {
+    let font = font_regular(10.8);
+    let color = Color32::from_rgb(160, 160, 156);
+    let galley = painter.layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+    let size = Vec2::new(galley.size().x + 24.0, 25.0);
+    let chip = Rect::from_min_size(
+        Pos2::new(rect.left() + 13.0, rect.bottom() - 11.0 - size.y),
+        size,
+    );
+    painter.rect_filled(chip, 5.0, Color32::from_rgba_unmultiplied(27, 27, 26, 246));
+    painter.rect_stroke(
+        chip,
+        5.0,
+        Stroke::new(1.0_f32, Color32::from_rgb(58, 58, 54)),
+        StrokeKind::Inside,
+    );
+    painter.galley(chip.center() - galley.size() * 0.5, galley, color);
 }
 
 fn byte_range_to_char_range(source: &str, bytes: &Range<usize>) -> Range<usize> {
