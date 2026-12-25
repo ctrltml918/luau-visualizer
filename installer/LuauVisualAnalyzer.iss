@@ -1,6 +1,6 @@
 ; Inno Setup script for Luau Visual Analyzer
 #define MyAppName "Luau Visual Analyzer"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.2.0"
 #define MyAppPublisher "Luau Visual Analyzer"
 #define MyAppExeName "luau-visual-analyzer.exe"
 
@@ -10,7 +10,7 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-VersionInfoVersion=0.1.0.0
+VersionInfoVersion=0.2.0.0
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription={#MyAppName} Setup
 DefaultDirName={autopf}\{#MyAppName}
