@@ -6,6 +6,7 @@ use crate::model::{AnalysisResult, CfgEdge, CfgEdgeKind, CfgNodeKind, FunctionId
 pub struct CallFrame {
     pub return_function: FunctionId,
     pub return_node: NodeId,
+    pub env: BTreeMap<String, StaticValue>,
 }
 
 #[derive(Clone, Debug)]
@@ -163,12 +164,29 @@ impl WalkthroughState {
         };
 
         let mut next_loops = current.loop_counts.clone();
-        if edge.kind == CfgEdgeKind::LoopBack || edge.kind == CfgEdgeKind::LoopEnter {
-            let count = next_loops
-                .entry((current.function_id, edge.to))
-                .or_insert(0);
+        if edge.kind == CfgEdgeKind::LoopBack {
+            // A loop back-edge starts a fresh outer iteration: clear iteration
+            // counts for every inner loop (headers created after the target in
+            // preorder always belong to the loop's body / nested scopes). The
+            // count for the loop being repeated is kept so its own limit still
+            // applies across iterations.
+            let target = edge.to;
+            next_loops.retain(|&(fid, header), _| !(fid == current.function_id && header > target));
+        }
+        if edge.kind == CfgEdgeKind::LoopEnter {
+            // Count each entry into the loop, keyed by its header node.
+            let header = if cfg
+                .nodes
+                .get(edge.from)
+                .is_some_and(|n| n.kind == CfgNodeKind::LoopHeader)
+            {
+                edge.from
+            } else {
+                edge.to
+            };
+            let count = next_loops.entry((current.function_id, header)).or_insert(0);
             *count += 1;
-            if *count > self.loop_limit && edge.kind == CfgEdgeKind::LoopEnter {
+            if *count > self.loop_limit {
                 self.status_note = format!(
                     "Loop limit ({}) reached. Choose Done to exit the loop.",
                     self.loop_limit
@@ -178,19 +196,9 @@ impl WalkthroughState {
         }
 
         let next_node = &cfg.nodes[edge.to];
-        let mut next_env = current.env.clone();
-        if let Some(ref eff) = next_node.effect {
-            next_env.insert(
-                eff.var_name.clone(),
-                StaticValue {
-                    summary: eff.value_summary.clone(),
-                    is_unknown: eff.is_unknown,
-                },
-            );
-        }
 
         // Handle returning from a nested entered call frame
-        let (target_fn, target_node, next_stack, note) =
+        let (target_fn, target_node, next_stack, next_env, note) =
             if next_node.kind == CfgNodeKind::Exit && !current.call_stack.is_empty() {
                 let mut stack = current.call_stack.clone();
                 let frame = stack.pop().unwrap();
@@ -204,9 +212,20 @@ impl WalkthroughState {
                     frame.return_function,
                     frame.return_node,
                     stack,
+                    frame.env,
                     format!("Returned to `{caller_name}`."),
                 )
             } else {
+                let mut next_env = current.env.clone();
+                if let Some(ref eff) = next_node.effect {
+                    next_env.insert(
+                        eff.var_name.clone(),
+                        StaticValue {
+                            summary: eff.value_summary.clone(),
+                            is_unknown: eff.is_unknown,
+                        },
+                    );
+                }
                 let choice_text = match edge.kind {
                     CfgEdgeKind::Next => next_node.explanation.clone(),
                     other => format!("Chose {} → {}", other.label(), next_node.label),
@@ -215,6 +234,7 @@ impl WalkthroughState {
                     current.function_id,
                     edge.to,
                     current.call_stack,
+                    next_env,
                     choice_text,
                 )
             };
@@ -259,6 +279,7 @@ impl WalkthroughState {
         stack.push(CallFrame {
             return_function: current.function_id,
             return_node,
+            env: current.env,
         });
 
         let mut env = BTreeMap::new();
@@ -428,6 +449,130 @@ end
             .find(|e| e.kind == CfgEdgeKind::LoopExit)
             .unwrap();
         assert!(wt.step_edge(&result, &exit_edge));
+    }
+
+    #[test]
+    fn inner_loop_limit_resets_on_each_outer_iteration() {
+        let source = r#"
+local function nested()
+    local outer = 0
+    while outer < 2 do
+        outer = outer + 1
+        local inner = 0
+        while inner < 2 do
+            inner = inner + 1
+        end
+    end
+    return outer
+end
+"#;
+        let result = analyze_with_revision(source, 1);
+        let func_id = result
+            .functions
+            .iter()
+            .find(|f| f.name == "nested")
+            .unwrap()
+            .function_id;
+        let mut wt = WalkthroughState::default();
+        wt.loop_limit = 2;
+        wt.start(&result, func_id);
+        let edge_from_current = |wt: &WalkthroughState, kind: CfgEdgeKind| {
+            wt.outgoing_choices(&result)
+                .into_iter()
+                .find(|e| e.kind == kind)
+                .unwrap_or_else(|| panic!("missing {kind:?} edge from current node"))
+        };
+        let current_label = |wt: &WalkthroughState| {
+            let snap = wt.current().unwrap();
+            let cfg = result
+                .functions
+                .iter()
+                .find(|f| f.function_id == snap.function_id)
+                .unwrap();
+            cfg.nodes[snap.node_id].label.clone()
+        };
+        let advance_until_label = |wt: &mut WalkthroughState, needle: &str| {
+            for _ in 0..20 {
+                if current_label(wt).contains(needle) {
+                    return;
+                }
+                assert!(wt.next_default(&result), "stuck before {needle}");
+            }
+            panic!("never reached {needle}");
+        };
+
+        // Outer header -> outer body -> inner header.
+        advance_until_label(&mut wt, "while outer");
+        assert!(wt.step_edge(&result, &edge_from_current(&wt, CfgEdgeKind::LoopEnter)));
+        advance_until_label(&mut wt, "while inner");
+
+        for _outer_pass in 0..2 {
+            // Two inner iterations fit within the loop limit.
+            assert!(wt.step_edge(&result, &edge_from_current(&wt, CfgEdgeKind::LoopEnter)));
+            assert!(wt.next_default(&result)); // body -> inner header (LoopBack)
+            assert!(wt.step_edge(&result, &edge_from_current(&wt, CfgEdgeKind::LoopEnter)));
+            assert!(wt.next_default(&result)); // body -> inner header (LoopBack)
+            // Leave the inner loop and close the outer iteration.
+            assert!(wt.step_edge(&result, &edge_from_current(&wt, CfgEdgeKind::LoopExit)));
+            advance_until_label(&mut wt, "while outer");
+            if _outer_pass == 0 {
+                // Next outer iteration enters outer body again; inner count
+                // must have been cleared by the outer LoopBack.
+                assert!(wt.step_edge(&result, &edge_from_current(&wt, CfgEdgeKind::LoopEnter)));
+                advance_until_label(&mut wt, "while inner");
+            }
+        }
+
+        // A third outer entry exceeds the limit of 2.
+        let outer_enter = wt
+            .outgoing_choices(&result)
+            .into_iter()
+            .find(|e| e.kind == CfgEdgeKind::LoopEnter)
+            .unwrap();
+        assert!(!wt.step_edge(&result, &outer_enter));
+    }
+
+    #[test]
+    fn returning_from_call_restores_caller_environment() {
+        let source = r#"
+local function helper(value)
+    local doubled = value + value
+    return doubled
+end
+local function main()
+    local before = 10
+    helper(1)
+    return before
+end
+"#;
+        let result = analyze_with_revision(source, 1);
+        let main_id = result
+            .functions
+            .iter()
+            .find(|f| f.name == "main")
+            .unwrap()
+            .function_id;
+        let mut wt = WalkthroughState::default();
+        wt.start(&result, main_id);
+        assert!(wt.next_default(&result)); // Start -> local before
+        assert!(wt.next_default(&result)); // local before -> helper()
+        let before_call = wt.current().unwrap().env.clone();
+        assert_eq!(
+            before_call.get("before").map(|v| v.summary.as_str()),
+            Some("10")
+        );
+        assert!(wt.enter_call(&result));
+        assert!(!wt.current().unwrap().env.contains_key("before"));
+        assert!(wt.next_default(&result)); // helper Start -> local doubled
+        assert!(wt.next_default(&result)); // local doubled -> return
+        assert!(wt.next_default(&result)); // return -> Exit -> back to main
+        let after_return = &wt.current().unwrap().env;
+        assert_eq!(
+            after_return.get("before").map(|v| v.summary.as_str()),
+            Some("10"),
+            "caller locals should be restored after returning from the callee"
+        );
+        assert!(!after_return.contains_key("doubled"));
     }
 
     #[test]

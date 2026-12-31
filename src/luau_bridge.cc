@@ -40,6 +40,16 @@ struct LineIndex
     }
 };
 
+std::string truncate_utf8(const std::string& value, size_t max_bytes)
+{
+    if (value.size() <= max_bytes)
+        return value;
+    size_t cut = max_bytes;
+    while (cut > 0 && (static_cast<unsigned char>(value[cut]) & 0xC0) == 0x80)
+        --cut;
+    return value.substr(0, cut);
+}
+
 std::string ast_name_str(const Luau::AstName& name)
 {
     return name.value ? std::string(name.value) : std::string();
@@ -116,10 +126,10 @@ private:
             id,
             parent,
             symbol_id,
-            rust::String(slot),
-            rust::String(kind),
-            rust::String(name),
-            rust::String(detail),
+            rust::String::lossy(slot),
+            rust::String::lossy(kind),
+            rust::String::lossy(name),
+            rust::String::lossy(detail),
             start,
             end,
             location.begin.line + 1,
@@ -336,9 +346,7 @@ private:
 
         if (auto* e = expr->as<Luau::AstExprConstantString>())
         {
-            std::string val(e->value.data, e->value.size);
-            if (val.size() > 64)
-                val.resize(64);
+            std::string val = truncate_utf8(std::string(e->value.data, e->value.size), 64);
             push_entry(parent, slot, "const_string", val, "", e->location);
             return;
         }
@@ -469,7 +477,7 @@ ParseOutput parse_luau(rust::Str source)
         if (end < start)
             end = start;
         output.diagnostics.push_back(ParserDiagnostic{
-            rust::String(error.getMessage()),
+            rust::String::lossy(error.getMessage()),
             location.begin.line + 1,
             start,
             end,

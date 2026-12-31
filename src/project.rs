@@ -10,6 +10,14 @@ pub struct ProjectIndex {
     pub files: Vec<PathBuf>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequireResolution {
+    pub path: PathBuf,
+    /// True when the file was found only by matching a final file stem
+    /// somewhere in the project, rather than by resolving a real path.
+    pub is_guess: bool,
+}
+
 impl ProjectIndex {
     pub fn scan(root: PathBuf) -> Self {
         let mut files = Vec::new();
@@ -26,7 +34,12 @@ impl ProjectIndex {
     }
 
     /// Resolves common Roblox and string-based `require(...)` arguments against indexed files.
-    pub fn resolve_require(&self, from_file: Option<&Path>, raw_arg: &str) -> Option<PathBuf> {
+    /// A match made only by a non-unique/suffix-free stem lookup is reported as a guess.
+    pub fn resolve_require(
+        &self,
+        from_file: Option<&Path>,
+        raw_arg: &str,
+    ) -> Option<RequireResolution> {
         let cleaned = raw_arg.trim();
         if cleaned.is_empty() {
             return None;
@@ -40,16 +53,26 @@ impl ProjectIndex {
         {
             let inner = &cleaned[1..cleaned.len().saturating_sub(1)];
             let rel = inner.strip_prefix("@self/").unwrap_or(inner);
-            let candidate_base = if rel.starts_with("./") || rel.starts_with("../") {
-                base_dir.join(rel)
-            } else {
-                base_dir.join(rel)
-            };
+            let candidate_base = base_dir.join(rel);
             if let Some(hit) = self.match_luau_target(&candidate_base) {
-                return Some(hit);
+                return Some(RequireResolution {
+                    path: hit,
+                    is_guess: false,
+                });
             }
             let from_root = self.root.join(rel);
-            return self.match_luau_target(&from_root);
+            if let Some(hit) = self.match_luau_target(&from_root) {
+                return Some(RequireResolution {
+                    path: hit,
+                    is_guess: false,
+                });
+            }
+            // A bare module name has no path information to resolve against;
+            // only accept it as an explicitly-marked guess when the stem is unique.
+            if !rel.contains(['/', '\\']) {
+                return self.guess_by_leaf(rel);
+            }
+            return None;
         }
 
         // 2. Roblox-style instance path: script.Parent.Foo, script.Bar, ReplicatedStorage.Modules.Baz
@@ -70,15 +93,12 @@ impl ProjectIndex {
                 .and_then(|s| s.to_str())
                 .map(|s| s.eq_ignore_ascii_case("init"))
                 .unwrap_or(false);
-            if !is_init {
-                // In Roblox, sibling modules sit next to the script file when using script.Parent.X
-            }
             let mut idx = 1;
             while idx < segments.len() && segments[idx] == "Parent" {
-                if !is_init && idx == 1 {
-                    // For a non-init script file, its directory already represents script.Parent
-                } else if let Some(parent) = dir.parent() {
-                    dir = parent.to_path_buf();
+                if is_init || idx > 1 {
+                    if let Some(parent) = dir.parent() {
+                        dir = parent.to_path_buf();
+                    }
                 }
                 idx += 1;
             }
@@ -86,21 +106,39 @@ impl ProjectIndex {
                 dir = dir.join(seg);
             }
             if let Some(hit) = self.match_luau_target(&dir) {
-                return Some(hit);
+                return Some(RequireResolution {
+                    path: hit,
+                    is_guess: false,
+                });
             }
         }
 
-        // 3. Fallback: match final identifier against any indexed file stem
+        // 3. Fallback: a name-only match is only safe as a clearly marked guess
+        // when exactly one indexed file has that stem. Ambiguous names stay unresolved.
         let leaf = segments.last().copied()?;
-        self.files
+        self.guess_by_leaf(leaf)
+    }
+
+    fn guess_by_leaf(&self, leaf: &str) -> Option<RequireResolution> {
+        let matches: Vec<PathBuf> = self
+            .files
             .iter()
-            .find(|path| {
+            .filter(|path| {
                 path.file_stem()
                     .and_then(|s| s.to_str())
                     .map(|s| s.eq_ignore_ascii_case(leaf))
                     .unwrap_or(false)
             })
             .cloned()
+            .collect();
+        if matches.len() == 1 {
+            Some(RequireResolution {
+                path: matches[0].clone(),
+                is_guess: true,
+            })
+        } else {
+            None
+        }
     }
 
     fn match_luau_target(&self, base: &Path) -> Option<PathBuf> {
@@ -189,12 +227,43 @@ mod tests {
 
         assert_eq!(
             index.resolve_require(Some(&main), "script.Parent.util"),
-            Some(util.clone())
+            Some(super::RequireResolution {
+                path: util.clone(),
+                is_guess: false,
+            })
         );
-        assert_eq!(index.resolve_require(Some(&main), "\"./util\""), Some(util));
+        assert_eq!(
+            index.resolve_require(Some(&main), "\"./util\""),
+            Some(super::RequireResolution {
+                path: util,
+                is_guess: false,
+            })
+        );
         assert_eq!(
             index.resolve_require(Some(&main), "\"../shared/config\""),
-            Some(shared)
+            Some(super::RequireResolution {
+                path: shared,
+                is_guess: false,
+            })
         );
+    }
+
+    #[test]
+    fn reports_name_only_require_matches_as_guesses_and_rejects_ambiguity() {
+        let root = PathBuf::from("C:/proj");
+        let main = root.join("src/main.luau");
+        let shared = root.join("shared/Config.luau");
+        let a = root.join("a/Util.luau");
+        let b = root.join("b/Util.luau");
+        let index = ProjectIndex {
+            root: root.clone(),
+            files: vec![main.clone(), shared, a, b],
+        };
+
+        let guessed = index.resolve_require(Some(&main), "\"Config\"").unwrap();
+        assert!(guessed.is_guess);
+        assert_eq!(guessed.path, root.join("shared/Config.luau"));
+
+        assert_eq!(index.resolve_require(Some(&main), "\"Util\""), None);
     }
 }

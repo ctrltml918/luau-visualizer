@@ -47,32 +47,11 @@ pub enum Confidence {
     Low,
 }
 
-impl Confidence {
-    pub fn label(self) -> &'static str {
-        match self {
-            Confidence::Confirmed => "Confirmed",
-            Confidence::High => "High confidence",
-            Confidence::Medium => "Medium confidence",
-            Confidence::Low => "Heuristic",
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DiagnosticSource {
     Parser,
     TypeChecker,
     Heuristic,
-}
-
-impl DiagnosticSource {
-    pub fn label(self) -> &'static str {
-        match self {
-            DiagnosticSource::Parser => "Luau parser",
-            DiagnosticSource::TypeChecker => "luau-analyze",
-            DiagnosticSource::Heuristic => "Logic check",
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

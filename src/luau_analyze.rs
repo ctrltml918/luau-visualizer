@@ -40,10 +40,7 @@ pub fn run_luau_analyze(
     fs::write(&temp_path, source)
         .map_err(|e| format!("Could not write temporary file for luau-analyze: {e}"))?;
 
-    let output = Command::new(executable)
-        .arg("--formatter=plain")
-        .arg(&temp_path)
-        .output();
+    let output = Command::new(executable).arg(&temp_path).output();
 
     let _ = fs::remove_file(&temp_path);
 
@@ -67,9 +64,12 @@ pub fn run_luau_analyze(
     })
 }
 
-/// Parses lines shaped like:
-/// `path/to/file.luau(12,5): TypeError: Type 'string' could not be converted into 'number'`
-/// or `path/to/file.luau(12,5): Warning: ...`
+/// Parses lines emitted by `luau-analyze`:
+/// `path/to/file.luau:12:5-8: (W0) TypeError: Type 'string' could not be converted into 'number'`
+/// and also accepts the older `path/to/file.luau(12,5): TypeError: ...` shape.
+///
+/// The location is found by locating the numeric coordinate fields rather than
+/// splitting on the first `(`, because folder names may contain brackets/parentheses.
 pub fn parse_plain_output(output: &str, source: &str) -> Vec<Diagnostic> {
     let mut results = Vec::new();
     let line_starts = compute_line_starts(source);
@@ -79,24 +79,20 @@ pub fn parse_plain_output(output: &str, source: &str) -> Vec<Diagnostic> {
         if line.is_empty() {
             continue;
         }
-        let Some(open_paren) = line.find('(') else {
+        let Some(location) = parse_location(line) else {
             continue;
         };
-        let Some(close_paren) = line[open_paren..].find(')') else {
-            continue;
-        };
-        let coords = &line[open_paren + 1..open_paren + close_paren];
-        let mut parts = coords.split(',');
-        let Some(line_num) = parts.next().and_then(|s| s.trim().parse::<usize>().ok()) else {
-            continue;
-        };
-        let col_num = parts
-            .next()
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .unwrap_or(1);
+        let line_num = location.line;
+        let col_num = location.column;
 
-        let rest = line[open_paren + close_paren + 1..].trim_start();
+        let rest = line[location.rest_start..].trim_start();
         let rest = rest.strip_prefix(':').unwrap_or(rest).trim_start();
+        // luau-analyze may prefix the category with a diagnostic id such as
+        // `(W0)` or `(E1)`; strip that tag for the display title.
+        let (tag, rest) = match rest.strip_prefix('(').and_then(|r| r.split_once(')')) {
+            Some((tag, remainder)) => (Some(tag.trim().to_owned()), remainder.trim_start()),
+            None => (None, rest),
+        };
         let (kind, message) = match rest.split_once(':') {
             Some((k, m)) => (k.trim(), m.trim()),
             None => ("Diagnostic", rest),
@@ -108,6 +104,10 @@ pub fn parse_plain_output(output: &str, source: &str) -> Vec<Diagnostic> {
         let severity = if kind.contains("Error") || kind.contains("Syntax") {
             Severity::Error
         } else if kind.contains("Warning") || kind.contains("Lint") {
+            Severity::Warning
+        } else if tag.as_deref().is_some_and(|t| t.starts_with('E')) {
+            Severity::Error
+        } else if tag.as_deref().is_some_and(|t| t.starts_with('W')) {
             Severity::Warning
         } else {
             Severity::Info
@@ -144,6 +144,102 @@ pub fn parse_plain_output(output: &str, source: &str) -> Vec<Diagnostic> {
     results
 }
 
+struct SourceLocation {
+    line: usize,
+    column: usize,
+    rest_start: usize,
+}
+
+/// Finds the `line:column[-end]:` (or legacy `(line,column):`) coordinate
+/// portion starting after the file path, skipping brackets and colons that are
+/// part of the path (including a Windows drive prefix).
+fn parse_location(line: &str) -> Option<SourceLocation> {
+    let bytes = line.as_bytes();
+
+    // Current luau-analyze default format: file:line:column[-endcol]: rest
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b != b':' {
+            continue;
+        }
+        let Some(line_num) = parse_usize(&bytes, idx + 1) else {
+            continue;
+        };
+        let after_line = idx + 1 + digit_len(&bytes[idx + 1..]);
+        if bytes.get(after_line) != Some(&b':') {
+            continue;
+        }
+        let col_start = after_line + 1;
+        let Some(col_num) = parse_usize(&bytes, col_start) else {
+            continue;
+        };
+        let mut cursor = col_start + digit_len(&bytes[col_start..]);
+        if bytes.get(cursor) == Some(&b'-') {
+            let end_col_start = cursor + 1;
+            if parse_usize(&bytes, end_col_start).is_some() {
+                cursor = end_col_start + digit_len(&bytes[end_col_start..]);
+            }
+        }
+        if bytes.get(cursor) != Some(&b':') {
+            continue;
+        }
+        return Some(SourceLocation {
+            line: line_num,
+            column: col_num,
+            rest_start: cursor + 1,
+        });
+    }
+
+    // Legacy format: file(line,column): rest. Scan every '(' so parentheses in
+    // folder names do not confuse the coordinate lookup.
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b != b'(' {
+            continue;
+        }
+        let Some(line_num) = parse_usize(&bytes, idx + 1) else {
+            continue;
+        };
+        let comma = idx + 1 + digit_len(&bytes[idx + 1..]);
+        if bytes.get(comma) != Some(&b',') {
+            continue;
+        }
+        let col_start = comma + 1;
+        let Some(col_num) = parse_usize(&bytes, col_start) else {
+            continue;
+        };
+        let close = col_start + digit_len(&bytes[col_start..]);
+        if bytes.get(close) != Some(&b')') {
+            continue;
+        }
+        let rest_start = if bytes.get(close + 1) == Some(&b':') {
+            close + 2
+        } else {
+            close + 1
+        };
+        return Some(SourceLocation {
+            line: line_num,
+            column: col_num,
+            rest_start,
+        });
+    }
+
+    None
+}
+
+fn parse_usize(bytes: &[u8], start: usize) -> Option<usize> {
+    let len = digit_len(bytes.get(start..)?);
+    if len == 0 {
+        return None;
+    }
+    std::str::from_utf8(&bytes[start..start + len])
+        .ok()?
+        .parse::<usize>()
+        .ok()
+}
+
+fn digit_len(bytes: &[u8]) -> usize {
+    bytes.iter().take_while(|b| b.is_ascii_digit()).count()
+}
+
 fn compute_line_starts(source: &str) -> Vec<usize> {
     let mut starts = vec![0];
     for (idx, b) in source.bytes().enumerate() {
@@ -166,14 +262,65 @@ mod tests {
     use crate::model::{DiagnosticSource, Severity};
 
     #[test]
-    fn parses_luau_analyze_plain_diagnostics() {
+    fn parses_luau_analyze_default_diagnostics_with_bracketed_paths() {
         let source = "local x: number = \"oops\"\nlocal y = 1\n";
-        let sample = "C:\\temp\\sample.luau(1,19): TypeError: Type 'string' could not be converted into 'number'\n";
+        let sample = "C:\\Users\\dev\\[Roblox Projects]\\game (copy)\\sample.luau:1:19-25: (W0) TypeError: Type 'string' could not be converted into 'number'\n";
         let diags = parse_plain_output(sample, source);
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].severity, Severity::Error);
         assert_eq!(diags[0].source, DiagnosticSource::TypeChecker);
         assert_eq!(diags[0].line, Some(1));
+        assert_eq!(diags[0].evidence, "Line 1, column 19");
+        assert_eq!(diags[0].title, "TypeError");
         assert!(diags[0].message.contains("could not be converted"));
+    }
+
+    #[test]
+    fn parses_luau_analyze_output_on_later_lines_and_legacy_format() {
+        let source = "local a = 1\nlocal b = 2\nlocal c: string = b\n";
+        let sample = "C:\\temp\\sample.luau:3:7-8: (W0) TypeError: Type 'number' could not be converted into 'string'\nC:\\temp\\sample.luau(2,1): Warning: unreachable\n";
+        let diags = parse_plain_output(sample, source);
+        assert_eq!(diags.len(), 2);
+        assert_eq!(diags[0].line, Some(3));
+        assert_eq!(diags[1].line, Some(2));
+        assert_eq!(
+            diags[0].span.start,
+            source.lines().take(2).map(|l| l.len() + 1).sum::<usize>() + 6
+        );
+    }
+
+    /// Runs the real CLI when it is installed on PATH; otherwise the captured
+    /// output fixtures above keep the parser covered in CI.
+    #[test]
+    fn runs_real_luau_analyze_when_installed() {
+        let Some(bin) = super::detect_luau_analyze() else {
+            return;
+        };
+        let source = "local value: number = \"text\"\n";
+        let result = super::run_luau_analyze(source, &bin)
+            .expect("installed luau-analyze should run on a temporary file");
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|d| d.line == Some(1) && d.severity == Severity::Error),
+            "expected a line-1 type error from luau-analyze, got: {:?}",
+            result.diagnostics
+        );
+    }
+
+    #[test]
+    fn parses_real_luau_analyze_multiple_diagnostics() {
+        let source =
+            "local function f(x: number): string\n    return x\nend\nlocal y: string = f(1)\n";
+        let sample = concat!(
+            "C:\\work\\src\\main.client.luau:2:12-12: (E0) TypeError: Type 'number' could not be converted into 'string'\n",
+            "C:\\work\\src\\main.client.luau:4:22-22: (W1) ImportUnused: unknown\n"
+        );
+        let diags = parse_plain_output(sample, source);
+        assert_eq!(diags.len(), 2);
+        assert_eq!(diags[0].line, Some(2));
+        assert_eq!(diags[0].severity, Severity::Error);
+        assert_eq!(diags[1].line, Some(4));
     }
 }

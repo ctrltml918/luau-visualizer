@@ -3,12 +3,20 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+fn default_auto_update() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SavedSession {
     pub source: String,
     pub always_on_top: bool,
     pub auto_analyze: bool,
     pub code_font_size: f32,
+    #[serde(default)]
+    pub auto_format: bool,
+    #[serde(default = "default_auto_update")]
+    pub auto_update: bool,
 }
 
 impl Default for SavedSession {
@@ -18,6 +26,8 @@ impl Default for SavedSession {
             always_on_top: false,
             auto_analyze: true,
             code_font_size: 12.4,
+            auto_format: false,
+            auto_update: true,
         }
     }
 }
