@@ -793,6 +793,61 @@ mod tests {
     }
 
     #[test]
+    fn each_first_fix_clears_its_diagnostic() {
+        let cases: &[(&str, &str)] = &[
+            (
+                "UNUSED_LOCAL",
+                "local unused = 5\nprint(1)\n",
+            ),
+            (
+                "SHADOWED_LOCAL",
+                "local x = 1\ndo\n    local x = 2\n    print(x)\nend\nprint(x)\n",
+            ),
+            (
+                "CONSTANT_CONDITION",
+                "if true then\n    print(1)\nend\nprint(2)\n",
+            ),
+            (
+                "UNREACHABLE_CODE",
+                "local function f(flag)\n    if flag then\n        return 1\n    else\n        return 2\n    end\n    print(2)\nend\nprint(f(true))\n",
+            ),
+            (
+                "POSSIBLE_NIL_ACCESS",
+                "local door = workspace:FindFirstChild(\"Door\")\nlocal color = door.BrickColor\nprint(color)\n",
+            ),
+            (
+                "UNBOUNDED_LOOP",
+                "local function spin()\n    while true do\n        x = 1\n    end\nend\n",
+            ),
+            (
+                "RETAINED_CONNECTION",
+                "local button = Instance.new(\"TextButton\")\nbutton.Activated:Connect(function()\n    print(\"clicked\")\nend)\n",
+            ),
+        ];
+        for (code, source) in cases {
+            let before = analyze(source);
+            let idx = before
+                .diagnostics
+                .iter()
+                .position(|d| d.code == *code)
+                .unwrap_or_else(|| panic!("{code} was not reported for {source:?}"));
+            let fixes = compute_fixes(source, &before.diagnostics);
+            let fix = fixes[idx]
+                .first()
+                .unwrap_or_else(|| panic!("{code} has no quick fix"));
+            let edited = apply_edits(source, &fix.edits);
+            assert_ne!(edited, *source, "{code} fix changed nothing");
+            let after = analyze(&edited);
+            let remaining: Vec<&str> =
+                after.diagnostics.iter().map(|d| d.code).collect();
+            assert!(
+                !remaining.contains(code),
+                "{code} is still reported after its first fix\n--- source ---\n{edited}\n--- diags ---\n{remaining:?}"
+            );
+        }
+    }
+
+    #[test]
     fn retained_connection_is_assigned_to_local() {
         let source = "local button = Instance.new(\"TextButton\")\nbutton.Activated:Connect(function()\n    print(\"clicked\")\nend)\n";
         let fixes = fixes_for(source, "RETAINED_CONNECTION");

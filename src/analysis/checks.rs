@@ -413,6 +413,20 @@ fn access_is_guarded(
                     }
                 }
             }
+            // `assert(x ~= nil)` or `assert(x)` before the access throws when
+            // the value is nil, so every later access is guarded.
+            "expr_stat" if guard.end <= access.start => {
+                let Some(expr) = ast.first_in_slot(guard.id, "expr") else {
+                    continue;
+                };
+                if expr.kind == "call" && expr.name == "assert" {
+                    if let Some(arg) = ast.first_in_slot(expr.id, "arg") {
+                        if condition_positive_guard(ast, arg, symbol) {
+                            return true;
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -499,8 +513,32 @@ pub(super) fn run_event_connection_check(
         return;
     }
 
+    let is_stored = |entry: &AstEntry| -> bool {
+        // `local connection = obj:Connect(...)` or `connection = obj:Connect(...)`
+        // keeps the connection in a variable that cleanup code can disconnect.
+        let mut parent = entry.parent;
+        while parent != NO_PARENT {
+            let Some(p) = entries.get(parent as usize) else {
+                return false;
+            };
+            if matches!(p.kind.as_str(), "local" | "assign") && entry_is_within(ast, entry.id, p.id) {
+                let in_init = ast
+                    .first_in_slot(p.id, "init")
+                    .is_some_and(|init| entry_is_within(ast, entry.id, init.id));
+                if in_init {
+                    return true;
+                }
+            }
+            parent = p.parent;
+        }
+        false
+    };
+
     for entry in entries {
         if entry.kind == "method_call" && entry.name.ends_with(":Connect") {
+            if is_stored(entry) {
+                continue;
+            }
             let span = ast.span(entry);
             diagnostics.push(Diagnostic {
                 code: "RETAINED_CONNECTION",
